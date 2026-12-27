@@ -26,10 +26,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         'AssignmentStatement' { [string]$n.Operator }
         'NamedBlock' { [string]$n.BlockKind }
       }
-      ,@($kind,$parent,$n.Extent.StartOffset,$n.Extent.EndOffset,$meta)
+      $data = [Convert]::ToBase64String($utf.GetBytes(('' + $meta)))
+      @($kind,$parent,$n.Extent.StartOffset,$n.Extent.EndOffset,$data) -join ','
     }
-    $json = ConvertTo-Json -InputObject $rows -Compress -Depth 4
-    [Console]::WriteLine([Convert]::ToBase64String($utf.GetBytes($json)))
+    [Console]::WriteLine(($rows -join ';'))
   } catch { [Console]::WriteLine('-') }
 }`;
 
@@ -42,7 +42,10 @@ function start() {
   const child = spawn(path.join(cwd, 'WindowsPowerShell/v1.0/powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(program, 'utf16le').toString('base64')],
     { cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-      env: { SystemRoot: process.env.SystemRoot, PATH: cwd, PSModulePath: path.join(cwd, 'WindowsPowerShell/v1.0/Modules') } });
+      env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot,
+        TEMP: process.env.TEMP, TMP: process.env.TMP, LOCALAPPDATA: process.env.LOCALAPPDATA,
+        USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA,
+        PATH: cwd, PSModulePath: path.join(cwd, 'WindowsPowerShell/v1.0/Modules') } });
   const lines = createInterface({ input: child.stdout });
   const helper = { child, lines };
   const stop = () => {
@@ -75,9 +78,12 @@ async function parse(source) {
   if (!reply) return;
   helper.idle = setTimeout(helper.stop, 2500);
   if (reply === '-') return;
-  const rows = JSON.parse(Buffer.from(reply, 'base64').toString());
+  // Avoid PowerShell cmdlets and module discovery on cold Windows hosts.
   const nodes = [];
-  for (const [kind, parent, from, to, meta] of rows) {
+  for (const row of reply.split(';')) {
+    const [, kind, parent, from, to, data] = /^([A-Za-z]+),(-?\d+),(\d+),(\d+),([A-Za-z0-9+/]*={0,2})$/.exec(row);
+    if (+from > +to || +to > source.length || (!nodes.length && parent !== '-1')) return;
+    const meta = Buffer.from(data, 'base64').toString();
     const node = { kind, meta, text: source.slice(from, to), children: [] };
     if (nodes.length) nodes[parent].children.push(node);
     nodes.push(node);
