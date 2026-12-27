@@ -1,6 +1,6 @@
 # Agent Bridge 安装与使用
 
-当前版本 **5.5.3**。
+当前版本 **5.5.4**。
 
 Agent Bridge 是 Google Antigravity 的第三方插件。Antigravity 负责只读分析、项目规划、设计决策和结果审查。OpenCode、DeepSeek Harness 或 Claude Code 按全局、项目或会话设置执行修改、构建、测试和文件交付。
 
@@ -53,7 +53,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 **从 v5.3.0 或更早版本升级时，请手动安装一次。** GitHub 仓库已改名，旧版更新程序只接受原仓库地址。v5.3.1 起可从新地址联网更新。
 
-首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.5.3.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.5.3**。原有配置和任务记录继续使用。
+首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.5.4.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.5.4**。原有配置和任务记录继续使用。
 
 ### 联网更新
 
@@ -117,7 +117,7 @@ agy plugin list
 
 在 **设置 → 全局默认 → 默认权限模式** 选择默认值，也可以在确认执行前单独调整。
 
-- **智能授权** 默认启用。工作目录及已确认只读范围内的普通单文件读取、部分固定格式的工具位置查询（例如 `Get-Command python`）可直接通过。PowerShell 检查当前工作目录是否存在、列出第一层文件名、查询 `OPENCODE_TASK_TEMP`、`TEMP`、`TMP` 和 `TMPDIR` 时，插件可识别常见的组合写法。目录查询须使用 `-LiteralPath` 指定已确认的工作目录。每一步都符合规则才会自动通过，无需保存长期授权。换成其他目录、递归查询、读取其他变量或追加写入命令时，整条命令仍按原权限流程处理。
+- **智能授权** 默认启用。工作目录及已确认只读范围内的普通单文件读取、部分固定格式的工具位置查询（例如 `Get-Command python`）可直接通过。PowerShell 检查当前工作目录是否存在、列出第一层文件名、查询 `OPENCODE_TASK_TEMP`、`TEMP`、`TMP` 和 `TMPDIR` 时，插件可识别常见的组合写法。目录查询须使用 `-LiteralPath` 指定已确认的工作目录。可以先把这个绝对路径赋给 `$dir` 等常见目录变量，再进行条件检查。列出文件时，支持选择名称、大小、模式、属性、扩展名和修改时间。每一步都符合规则才会自动通过，无需保存长期授权。换成其他目录、递归查询、读取其他变量或追加写入命令时，整条命令仍按原权限流程处理。
 - **新建文件** 在智能授权下，结构明确的文件写入请求可以新建已确认的工作区内交付文件，或在本任务专属临时目录下新建支持的脚本和资料文件（例如 `build_99.py`）。新建文件的许可不包含覆盖已有文件、执行脚本或扩大沙箱权限。其他请求按已保存的规则或当次答复处理。
 - **严格模式** 拒绝执行器请求的额外权限。需要跨目录访问时建议改选合适的工程目录。
 - **逐次确认** 逐条确认执行器发来的额外请求。Claude Code 使用原生 `default` 模式。
@@ -366,6 +366,7 @@ agy plugin validate . --strict
 
 ## 版本记录
 
+- **5.5.4** 智能授权解析常见 PowerShell 目录检查语句，核对变量绑定、条件两侧和输出字段，支持临时目录标签 `TASK_TEMP`。
 - **5.5.3** 修复智能授权在 PowerShell 和 Bash 输出临时目录或 PowerShell 以表格列出工具位置时的重复询问。
 - **5.5.2** 「环境自检」显示本地修复的当前步骤和已用时间。修复期间切换标签页，返回后仍能查看进度或复检结果。
 - **5.5.1** 智能授权可识别当前工作目录和任务临时目录的常见 PowerShell 组合查询，减少任务准备期间的重复确认。

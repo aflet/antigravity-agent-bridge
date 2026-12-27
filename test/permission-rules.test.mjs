@@ -58,11 +58,24 @@ function shellFor(engine, workspace) {
 }
 
 const workspaceProbe = dir => `if (Test-Path -LiteralPath '${dir}') { 'DIR_EXISTS'; Get-ChildItem -LiteralPath '${dir}' -Force | Select-Object -ExpandProperty Name } else { 'DIR_MISSING' }; 'OPENCODE_TASK_TEMP=' + $env:OPENCODE_TASK_TEMP; 'TEMP=' + $env:TEMP`;
+const folderScript = workspace => "$dir = '<WORK>'; Write-Output (\"DIR_EXISTS=\" + (Test-Path -LiteralPath $dir -PathType Container)); if (Test-Path -LiteralPath $dir) { Get-ChildItem -LiteralPath $dir -Force | Select-Object Name, Length, Mode }; Write-Output (\"TASK_TEMP=\" + $env:OPENCODE_TASK_TEMP); Write-Output (\"TEMP=\" + $env:TEMP)".replace('<WORK>', workspace);
 const showTaskTemp = 'Write-Output "OPENCODE_TASK_TEMP=$env:OPENCODE_TASK_TEMP"';
 const findPython = 'Get-Command python,py -ErrorAction SilentlyContinue | Format-Table -AutoSize Name,Source';
 const bashTemp = String.raw`printf 'OPENCODE_TASK_TEMP=%s\n' "$OPENCODE_TASK_TEMP"; printf 'TMP=%s\nTEMP=%s\n' "$TMP" "$TEMP"`;
 
 for (const engine of ['opencode', 'dsh', 'claude']) {
+  test(engine + ' 按实际路径验证目录变量、条件和文件属性投影', windows, async t => {
+    const s = scenario(t);
+    const shell = shellFor(engine, s.workspace);
+    const request = shell(folderScript(s.workspace));
+    const { invoke } = session(s, engine);
+    assert.equal(await invoke(request), 'allow_once');
+    assert.equal(await session(s, engine, 'ask').invoke(request, 'once'), 'allow_once');
+    assert.equal(await session(s, engine, 'strict').invoke(request), 'reject_once');
+    assert.equal(await invoke(shell(folderScript(s.newWorkspace())), 'deny'), 'reject_once');
+    assert.deepEqual(listRules(s.data), []);
+  });
+
   test(engine + ' 仅智能模式自动通过带标签的临时目录查询和工具位置表格', windows, async t => {
     const s = scenario(t);
     const shell = shellFor(engine, s.workspace);
@@ -215,6 +228,26 @@ test('独立目录查询和组合探测仅允许固定命令、当前目录和�
     combined + '; python build_99.py',
     list + ' | Set-Content listing.txt',
   ]) assert.equal(commandPolicy(shell(command), job, command), undefined, command);
+});
+
+test('目录语法解析核对所有分支、参数和管道，不执行表达式或信任未绑定变量', windows, t => {
+  const s = scenario(t);
+  const job = { workspace: s.workspace, engine: 'claude' };
+  const shell = shellFor(job.engine);
+  const automatic = cmd => commandPolicy(shell(cmd), job, cmd)?.automatic === true;
+  const script = folderScript(s.workspace);
+  assert.ok(automatic(script.replaceAll('$dir', '$folder').replace('Name, Length, Mode', '-Property Mode,Name')));
+  assert.ok(automatic(script.replace('-LiteralPath $dir -Force', '-Force -LiteralPath $DIR')));
+  for (const unsafe of [
+    script.replace('Name, Length, Mode', 'Name, Target'), script.replace('-Force', '-Recurse'),
+    script.replace('-Force', '-Force -LiteralPath $dir'), script.replace('Length', '@{Expression={Get-Date}}'),
+    script.replace('Get-ChildItem -LiteralPath $dir', 'Get-ChildItem -LiteralPath $other'),
+    script.replace('};', '} else { Remove-Item file };'), script.replace('};', '} else { Get-Content file };'),
+    script.replaceAll('$dir', '$env:PATH'), script.replaceAll('$dir', '$global:target'),
+    script.replace('= ', '= $(Get-Location) + '), script.replace(';', "; $dir = 'C:\\';"),
+    script.replace(';', '; $dir = $dir;'), script.replace('-Force', '-Force > output'),
+    script.replace('TASK_TEMP=', 'TEMP='), script + '; & python', script + '; Write-Output $env:PATH',
+  ]) assert.equal(automatic(unsafe), false, unsafe);
 });
 
 test('目录探测逐条核对两个路径、变量、管道和工具，越界或混入其他操作不可自动授权', windows, t => {
