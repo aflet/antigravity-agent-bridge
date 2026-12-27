@@ -7,24 +7,25 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { scenario } from './helpers.mjs';
 import { createScratch, cleanupScratch } from '../src/jobs.mjs';
 import { decidePermission, pendingPermission, permissionController } from '../src/permissions.mjs';
-import { environmentProbe, commandPolicy } from '../src/command-permissions.mjs';
+import { commandPolicy } from '../src/command-permissions.mjs';
 import { listRules, rememberRule, revokeRule, withRuleWrite } from '../src/permission-rules.mjs';
 
 const windows = { skip: process.platform !== 'win32' && '需要 Windows' };
+const environmentProbe = async command => (await commandPolicy({kind:'execute', name:'pwsh', rawInput:{command}}, {}, command))?.automatic === true;
 const probe = '$tools = \'python\',\'py\',\'node\',\'msedge\',\'chrome\',\'weasyprint\'; foreach($t in $tools){ $c = Get-Command $t -ErrorAction SilentlyContinue; if($c){ Write-Output "$t`t$($c.Source)" } else { Write-Output "$t`tNOT_FOUND" } }; ' +
   '$paths = @(\'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\',\'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\'); foreach($x in $paths){ if(Test-Path -LiteralPath $x){ Write-Output "EXE`t$x" } }';
-test('只自动通过已知工具的字面量查询，完整核对 PowerShell 检测脚本', () => {
+test('只自动通过已知工具的字面量查询，完整核对 PowerShell 检测脚本', windows, async () => {
   for (const command of [probe, 'Get-Command python, py, node -ErrorAction SilentlyContinue',
     'where.exe python', 'command -v node', 'Test-Path -LiteralPath "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"']) {
-    assert.ok(environmentProbe(command), command);
+    assert.ok(await environmentProbe(command), command);
     for (const suffix of ['; Remove-Item a', ' | Out-File a', '\nwhoami', ' && npm install', ' > report']) {
-      assert.equal(environmentProbe(command + suffix), false);
+      assert.equal(await environmentProbe(command + suffix), false);
     }
   }
   for (const input of ['Get-Command $(whoami)', 'where.exe *', 'Get-Command python; node', 'python --version',
     probe.replace('python', '$(Get-Date)'), probe.replace('$c.Source', '$c.Source; Get-Date'),
     probe.replace('Test-Path', 'Remove-Item'), probe.replace('chrome.exe', 'other.exe')]) {
-    assert.equal(environmentProbe(input), false, input);
+    assert.equal(await environmentProbe(input), false, input);
   }
 });
 
@@ -36,7 +37,9 @@ function session(s, engine, permissionMode = 'smart', workspace = s.workspace) {
   const options = ['reject_once', 'allow_always', 'allow_once'].map(kind => ({ kind, optionId: kind }));
   const invoke = async (toolCall, decision) => {
     const result = controller.request({ toolCall, options }, new AbortController().signal);
-    await delay(10);
+    for (let i = 0; i < 1500 && !pendingPermission(directory); i++) {
+      if (await Promise.race([result.then(() => true), delay(10, false)])) break;
+    }
     const pending = pendingPermission(directory);
     if (decision) {
       assert.ok(pending, 'expected a permission prompt');
@@ -61,9 +64,22 @@ const workspaceProbe = dir => `if (Test-Path -LiteralPath '${dir}') { 'DIR_EXIST
 const folderScript = workspace => "$dir = '<WORK>'; Write-Output (\"DIR_EXISTS=\" + (Test-Path -LiteralPath $dir -PathType Container)); if (Test-Path -LiteralPath $dir) { Get-ChildItem -LiteralPath $dir -Force | Select-Object Name, Length, Mode }; Write-Output (\"TASK_TEMP=\" + $env:OPENCODE_TASK_TEMP); Write-Output (\"TEMP=\" + $env:TEMP)".replace('<WORK>', workspace);
 const showTaskTemp = 'Write-Output "OPENCODE_TASK_TEMP=$env:OPENCODE_TASK_TEMP"';
 const findPython = 'Get-Command python,py -ErrorAction SilentlyContinue | Format-Table -AutoSize Name,Source';
+const inventory = workspace => `Get-ChildItem -Force "${workspace}" | Select-Object Name, Length, LastWriteTime; Write-Output "---"; Get-Command python, py, node, magick, gs, pdftoppm -ErrorAction SilentlyContinue | Select-Object Name, Source; Write-Output "---"; $env:OPENCODE_TASK_TEMP`;
 const bashTemp = String.raw`printf 'OPENCODE_TASK_TEMP=%s\n' "$OPENCODE_TASK_TEMP"; printf 'TMP=%s\nTEMP=%s\n' "$TMP" "$TEMP"`;
 
 for (const engine of ['opencode', 'dsh', 'claude']) {
+  test(engine + ' 原生语法树按作用范围检查位置参数、分隔符和可执行文件名', windows, async t => {
+    const s = scenario(t);
+    const shell = shellFor(engine, s.workspace);
+    const cmd = inventory(s.workspace);
+    const { invoke } = session(s, engine);
+    assert.equal(await invoke(shell(cmd)), 'allow_once');
+    assert.equal(await invoke(shell(inventory(s.newWorkspace())), 'deny'), 'reject_once');
+    assert.equal(await session(s, engine, 'ask').invoke(shell(cmd), 'deny'), 'reject_once');
+    assert.equal(await session(s, engine, 'strict').invoke(shell(cmd)), 'reject_once');
+    assert.deepEqual(listRules(s.data), []);
+  });
+
   test(engine + ' 按实际路径验证目录变量、条件和文件属性投影', windows, async t => {
     const s = scenario(t);
     const shell = shellFor(engine, s.workspace);
@@ -93,7 +109,8 @@ for (const engine of ['opencode', 'dsh', 'claude']) {
     assert.equal(await invoke(shell(showTaskTemp + '; Write-Output "TEMP=$env:TEMP"')), 'allow_once');
     assert.equal(await session(s, engine, 'ask').invoke(request, 'once'), 'allow_once');
     assert.equal(await session(s, engine, 'strict').invoke(request), 'reject_once');
-    assert.equal(await invoke(shell(showTaskTemp + '; Write-Output "extra"'), 'deny'), 'reject_once');
+    assert.equal(await invoke(shell(showTaskTemp + '; Write-Output "extra"')), 'allow_once');
+    assert.equal(await invoke(shell(showTaskTemp + '; Get-Date'), 'deny'), 'reject_once');
     assert.deepEqual(listRules(s.data), []);
   });
 
@@ -138,7 +155,7 @@ for (const engine of ['opencode', 'dsh', 'claude']) {
     assert.equal(await invoke(status), 'reject_once');
     assert.equal(listRules(s.data)[0].effect, 'deny');
     for (const command of ['npm install', 'Remove-Item file', 'Get-Location; Get-Date', 'git status >> test']) {
-      assert.equal(commandPolicy(shell(command), next.job, command), undefined);
+      assert.equal(await commandPolicy(shell(command), next.job, command), undefined);
       assert.equal(await next.invoke(shell(command), 'deny'), 'reject_once');
     }
     const escalation = shell('Get-Command python');
@@ -147,10 +164,10 @@ for (const engine of ['opencode', 'dsh', 'claude']) {
   });
 }
 
-test('临时目录文本仅允许固定变量和匹配标签，表达式、其他变量和额外操作不自动通过', () => {
+test('临时目录文本仅允许固定变量和匹配标签，表达式、其他变量和额外操作不自动通过', windows, async () => {
   const job = { engine: 'claude' };
   const shell = shellFor(job.engine);
-  const automatic = command => commandPolicy(shell(command), job, command)?.automatic === true;
+  const automatic = async command => (await commandPolicy(shell(command), job, command))?.automatic === true;
   for (const name of ['OPENCODE_TASK_TEMP', 'TEMP', 'TMP', 'TMPDIR']) {
     const variable = '$env:' + name;
     const braced = '${env:' + name + '}';
@@ -159,7 +176,7 @@ test('临时目录文本仅允许固定变量和匹配标签，表达式、其�
       'Write-Output "' + name + ': ' + braced + '"', 'Write-Output (' + variable + ')',
       'Write-Host "' + name + ' = ' + variable + '"', 'echo "' + variable + '"',
       'Write-Output ("' + name + '=" + ' + variable + ')',
-    ]) assert.equal(automatic(command), true, command);
+    ]) assert.equal(await automatic(command), true, command);
   }
   for (const command of [
     'Write-Output "TEMP=$env:PATH"', 'Write-Output "TEMP=$env:OPENCODE_TASK_TEMP"',
@@ -168,46 +185,46 @@ test('临时目录文本仅允许固定变量和匹配标签，表达式、其�
     'Write-Output "TEMP=$env:TEMP`n"', 'Write-Output (Get-Date)', 'Write-Output $env:TEMP.Length',
     'Write-Output "TEMP=$env:TEMP" -NoEnumerate', showTaskTemp + ' > file',
     showTaskTemp + '; Get-ChildItem Env:', showTaskTemp + ' | Set-Content file',
-    showTaskTemp + '\nWrite-Output $env:TEMP', showTaskTemp + '; python build_99.py',
-  ]) assert.equal(automatic(command), false, command);
+    showTaskTemp + '\nWrite-Output $env:USERPROFILE', showTaskTemp + '; python build_99.py',
+  ]) assert.equal(await automatic(command), false, command);
 });
 
-test('Bash 临时路径只能输出带引号的指定变量，校验每个格式和对应参数', () => {
+test('Bash 临时路径只能输出带引号的指定变量，校验每个格式和对应参数', windows, async () => {
   const job = { engine: 'claude' };
-  const automatic = command => commandPolicy({ kind: 'execute', _meta: { claudeCode: { toolName: 'Bash' } },
-    rawInput: { command } }, job, command)?.automatic === true;
+  const automatic = async command => (await commandPolicy({ kind: 'execute', _meta: { claudeCode: { toolName: 'Bash' } },
+    rawInput: { command } }, job, command))?.automatic === true;
   for (const command of [bashTemp, 'echo "${TMPDIR}"', 'echo "TEMP=$TEMP"; echo "$TMP"',
     'printf "%s" "${OPENCODE_TASK_TEMP}"',
-  ]) assert.equal(automatic(command), true, command);
+  ]) assert.equal(await automatic(command), true, command);
   for (const command of [
     bashTemp.replace('$TEMP', '$HOME'), bashTemp.replace('$TMP', '$TEMP'), bashTemp.replace('%s', '%b'),
     bashTemp.replace('"$TMP"', '$TMP'), bashTemp.replace('$TMP', '$(pwd)'), bashTemp + ' > tmp.txt',
     bashTemp + '; pwd', bashTemp + ' | tee output', 'echo "${TEMP:-other}"', 'echo "$TMP" && date',
     'echo "$TEMP$HOME"', 'echo "$tmp"', 'printf "%s" "$TEMP" "$TMP"', 'printf "%s%s" "$TEMP"',
-  ]) assert.equal(automatic(command), false, command);
-  assert.equal(commandPolicy(shellFor('claude')(bashTemp), job, bashTemp), undefined);
+  ]) assert.equal(await automatic(command), false, command);
+  assert.equal(await commandPolicy(shellFor('claude')(bashTemp), job, bashTemp), undefined);
 });
 
-test('工具位置查询仅可选择已知输出字段，拒绝计算属性、重定向或多余管道', () => {
+test('工具位置查询仅可选择已知输出字段，拒绝计算属性、重定向或多余管道', windows, async () => {
   const job = { engine: 'claude' };
   const shell = shellFor(job.engine);
-  const automatic = command => commandPolicy(shell(command), job, command)?.automatic === true;
+  const automatic = async command => (await commandPolicy(shell(command), job, command))?.automatic === true;
   for (const command of [findPython, showTaskTemp + '; ' + findPython,
     'Get-Command python | Select-Object -ExpandProperty Source',
     'Get-Command py | Format-Table Name, Version -AutoSize',
     'Get-Command node | Format-List -Property Name,Path',
-  ]) assert.equal(automatic(command), true, command);
+  ]) assert.equal(await automatic(command), true, command);
   for (const command of [
     findPython.replace('python,py', '*'), findPython.replace('python,py', '$(Get-Date)'),
     findPython.replace('Name,Source', 'Name,Definition'), findPython + ' | Out-File report.txt',
     findPython.replace('Name,Source', '@{Expression={Get-Date}}'), findPython + ' > report.txt',
     findPython + '; python build_99.py', 'Get-Command python | Select-Object -ExpandProperty *',
     'Get-Command python | Select-Object -Property Name -AutoSize', 'Get-Command py |',
-  ]) assert.equal(automatic(command), false, command);
-  assert.equal(commandPolicy({kind: 'execute', name: 'bash', rawInput: {command: findPython}}, job, findPython), undefined);
+  ]) assert.equal(await automatic(command), false, command);
+  assert.equal(await commandPolicy({kind: 'execute', name: 'bash', rawInput: {command: findPython}}, job, findPython), undefined);
 });
 
-test('独立目录查询和组合探测仅允许固定命令、当前目录和任务临时变量', windows, t => {
+test('独立目录查询和组合探测仅允许固定命令、当前目录和任务临时变量', windows, async t => {
   const s = scenario(t);
   const { workspace } = s;
   const job = { workspace, engine: 'opencode' };
@@ -217,7 +234,7 @@ test('独立目录查询和组合探测仅允许固定命令、当前目录和�
   const queries = [check, list, 'Get-Command python', '$env:TEMP', 'Write-Output $env:OPENCODE_TASK_TEMP'];
   const combined = queries.join('; ');
   for (const command of [...queries, combined]) {
-    assert.equal(commandPolicy(shell(command), job, command)?.automatic, true, command);
+    assert.equal((await commandPolicy(shell(command), job, command))?.automatic, true, command);
   }
   for (const command of [
     combined.replace(list, list.replace(workspace, s.newWorkspace())),
@@ -227,17 +244,17 @@ test('独立目录查询和组合探测仅允许固定命令、当前目录和�
     combined.replace('$env:TEMP', '$env:TEMP; $env:USERPROFILE'),
     combined + '; python build_99.py',
     list + ' | Set-Content listing.txt',
-  ]) assert.equal(commandPolicy(shell(command), job, command), undefined, command);
+  ]) assert.equal(await commandPolicy(shell(command), job, command), undefined, command);
 });
 
-test('目录语法解析核对所有分支、参数和管道，不执行表达式或信任未绑定变量', windows, t => {
+test('目录语法解析核对所有分支、参数和管道，不执行表达式或信任未绑定变量', windows, async t => {
   const s = scenario(t);
   const job = { workspace: s.workspace, engine: 'claude' };
   const shell = shellFor(job.engine);
-  const automatic = cmd => commandPolicy(shell(cmd), job, cmd)?.automatic === true;
+  const automatic = async cmd => (await commandPolicy(shell(cmd), job, cmd))?.automatic === true;
   const script = folderScript(s.workspace);
-  assert.ok(automatic(script.replaceAll('$dir', '$folder').replace('Name, Length, Mode', '-Property Mode,Name')));
-  assert.ok(automatic(script.replace('-LiteralPath $dir -Force', '-Force -LiteralPath $DIR')));
+  assert.ok(await automatic(script.replaceAll('$dir', '$folder').replace('Name, Length, Mode', '-Property Mode,Name')));
+  assert.ok(await automatic(script.replace('-LiteralPath $dir -Force', '-Force -LiteralPath $DIR')));
   for (const unsafe of [
     script.replace('Name, Length, Mode', 'Name, Target'), script.replace('-Force', '-Recurse'),
     script.replace('-Force', '-Force -LiteralPath $dir'), script.replace('Length', '@{Expression={Get-Date}}'),
@@ -247,10 +264,10 @@ test('目录语法解析核对所有分支、参数和管道，不执行表达�
     script.replace('= ', '= $(Get-Location) + '), script.replace(';', "; $dir = 'C:\\';"),
     script.replace(';', '; $dir = $dir;'), script.replace('-Force', '-Force > output'),
     script.replace('TASK_TEMP=', 'TEMP='), script + '; & python', script + '; Write-Output $env:PATH',
-  ]) assert.equal(automatic(unsafe), false, unsafe);
+  ]) assert.equal(await automatic(unsafe), false, unsafe);
 });
 
-test('目录探测逐条核对两个路径、变量、管道和工具，越界或混入其他操作不可自动授权', windows, t => {
+test('目录探测逐条核对两个路径、变量、管道和工具，越界或混入其他操作不可自动授权', windows, async t => {
   const s = scenario(t);
   const { workspace } = s;
   const job = { workspace, engine: 'claude' };
@@ -269,8 +286,8 @@ test('目录探测逐条核对两个路径、变量、管道和工具，越界�
     command.replace("'DIR_MISSING'", "'DIR_MISSING'; npm install"),
     command.replace('$env:TEMP', '$env:PATH'),
     command + ' > listing.txt', command + '\nGet-Content file',
-  ]) assert.equal(commandPolicy(shell(unsafe), job, unsafe), undefined, unsafe);
-  assert.equal(commandPolicy({ kind: 'execute', name: 'bash', rawInput: { command } }, job, command), undefined);
+  ]) assert.equal(await commandPolicy(shell(unsafe), job, unsafe), undefined, unsafe);
+  assert.equal(await commandPolicy({ kind: 'execute', name: 'bash', rawInput: { command } }, job, command), undefined);
 });
 
 test('智能模式仅自动新建任务自己的临时脚本及已确认交付文件，不授权运行、覆盖或跨任务访问', windows, async t => {
@@ -378,4 +395,44 @@ test('确认卡只能记住本次明确展示并勾选的输入，管理页可�
   assert.equal((await prepare()).choice.access.suggestedReads[0].remembered, true);
   assert.ok((await list({ action: 'revoke', id: '../bad' })).isError);
   assert.deepEqual((await list({ action: 'revoke', id: rule.id })).structuredContent.rules, []);
+});
+
+test('真实生成的只读脚本逐节点核查，分析过程不运行输入', windows, async t => {
+  const s = scenario(t);
+  const job = { engine: 'claude', workspace: s.workspace };
+  const shell = shellFor(job.engine, job.workspace);
+  const ok = async text => (await commandPolicy(shell(text), job, text))?.automatic === true;
+  const loop = "$here = (Get-Location).Path\n\"CWD: $here\"\n\"=== FIRST-LEVEL ENTRIES (Mode | Bytes | Name) ===\"\nGet-ChildItem -LiteralPath $here -Force | ForEach-Object {\n  if ($_.PSIsContainer) { \"{0}`t{1}`t{2}\" -f $_.Mode, '<DIR>', $_.Name }\n  else { \"{0}`t{1}`t{2}\" -f $_.Mode, $_.Length, $_.Name }\n}\n\"=== TOOL LOOKUP (locate only, not executed) ===\"\nforeach ($n in 'python','py','node','magick','gs','pdftoppm') {\n  $found = @(Get-Command -Name $n -ErrorAction SilentlyContinue)\n  if ($found.Count -gt 0) {\n    $desc = ($found | ForEach-Object { \"$($_.CommandType):$($_.Source)\" }) -join '; '\n    \"$n => FOUND ($($found.Count)) $desc\"\n  } else {\n    \"$n => NOT FOUND\"\n  }\n}\n\"=== ENV ===\"\nif (Test-Path -LiteralPath 'Env:OPENCODE_TASK_TEMP') { \"OPENCODE_TASK_TEMP=$env:OPENCODE_TASK_TEMP\" } else { 'OPENCODE_TASK_TEMP is not set' }";
+  const calculated = "$p = (Get-Location).Path; [pscustomobject]@{ Exists = (Test-Path -LiteralPath $p); Path = $p; TEMP = $env:TEMP } | Format-List; Get-ChildItem -LiteralPath $p -Force | Select-Object Name, @{n='SizeBytes';e={ if ($_.PSIsContainer) { '<DIR>' } else { $_.Length } }}, LastWriteTime | Format-Table -AutoSize";
+  assert.ok(await ok(loop));
+  assert.ok(await ok(calculated));
+  const tempAlias = "$v = $env:OPENCODE_TASK_TEMP; if ($null -eq $v) { 'OPENCODE_TASK_TEMP=<not set>' } else { \"OPENCODE_TASK_TEMP=$v\" }";
+  assert.ok(await ok(tempAlias));
+  const tempEntry = "Get-Item Env:OPENCODE_TASK_TEMP -ErrorAction SilentlyContinue | ForEach-Object { $_.Value }";
+  const summary = "Get-ChildItem -LiteralPath $PWD.ProviderPath -Force -ErrorAction Stop | ForEach-Object { $kind = if ($_.PSIsContainer) { 'DIR' } else { 'FILE' }; ($kind + \"`t\" + $_.Name + \"`t\" + $_.Length + \"`t\" + $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) } | ConvertTo-Json";
+  assert.ok(await ok("if ([string]::IsNullOrEmpty($env:OPENCODE_TASK_TEMP)) { 'OPENCODE_TASK_TEMP: <not set>' } else { 'OPENCODE_TASK_TEMP: ' + $env:OPENCODE_TASK_TEMP }"));
+  assert.ok(await ok("'python','py','node','magick','gs','pdftoppm' | ForEach-Object { $c = Get-Command -Name $_ -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { [PSCustomObject]@{Cmd=$_; Found=$true; Path=$c.Path} } else { [PSCustomObject]@{Cmd=$_; Found=$false; Path=$null} } } | Format-Table -AutoSize | Out-String -Width 4096"));
+  assert.ok(await ok("$d = Get-Item -LiteralPath . -Force; $d | Select-Object Name, FullName, PSIsContainer; Get-ChildItem -LiteralPath . -Force | Select-Object Name, Length, LastWriteTime, PSIsContainer; Write-Output ('TEMP=' + $env:TEMP); Write-Output ('TMP=' + $env:TMP)"));
+  assert.ok(!await ok('Get-Item -LiteralPath .. -Force'));
+  assert.ok(await ok(tempEntry));
+  assert.ok(await ok(summary));
+  assert.ok(!await ok(tempEntry.replace('OPENCODE_TASK_TEMP', 'PATH')));
+  assert.ok(!await ok('Get-Command python | ConvertTo-Json'));
+  assert.ok(!await ok(tempAlias.replace("$env:OPENCODE_TASK_TEMP", "$env:TEMP")));
+  const sentinel = path.join(s.workspace, 'must-not-exist.txt');
+  for (const cmd of [
+    loop.replace('$_' + '.Length', '$(Get-Content file)'),
+    loop.replace('python', '../python'), loop.replace('$found.Count', '$env:PATH'),
+    calculated.replace('$_' + '.Length', 'Remove-Item file'),
+    'if ($true) { "ok" } else { Get-Content file }',
+    'Get-Command *', 'Get-Command python | Out-File test.txt',
+    'Get-ChildItem .. | Select-Object Name', 'Get-ChildItem -Recurse | Select-Object Name',
+    'Get-ChildItem . | ForEach-Object { $_.Delete() }',
+    'Write-Output "unterminated', 'Write-Output "---" > marker',
+    'Write-Output "$(Set-Content -LiteralPath \'' + sentinel + '\' -Value touched)"',
+    'Write-Output $env:USERPROFILE', '$env:TEMP = "x"', 'Get-Command python; python --version',
+    'Get-Command logo; Start-Process logo', 'Get-Command node; node app.js',
+    'Get-Command tool; ' + ' '.repeat(4100),
+  ]) assert.equal(await ok(cmd), false, cmd);
+  assert.equal(fs.existsSync(sentinel), false);
 });

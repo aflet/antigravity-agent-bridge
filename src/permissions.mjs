@@ -159,7 +159,8 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
     // and revocable. The agent receives a fresh allow_once on each match.
     const key = readKey(call);
     const smart = job.permissionMode === 'smart';
-    const command = commandPolicy(call, job, info.command);
+    const command = await commandPolicy(call, job, info.command);
+    if (signal.aborted || existsSync(job.stopRequest)) return cancelled;
     const target = key ? { kind: 'read', value: key } : command?.kind && command;
     const root = path.basename(path.dirname(job.directory)) === 'jobs'
       ? path.dirname(path.dirname(job.directory)) : job.directory;

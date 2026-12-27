@@ -423,6 +423,8 @@ test('并发请求依次展示，拒绝不授权，取消会话清理剩余等�
   assert.equal(first.command, 'Get-Location');
   decidePermission(job, { token: first.token, decision: 'deny' });
   assert.equal((await a).outcome.optionId, 'no');
+  // The next request may still be awaiting its command policy.
+  for (let i = 0; i < 100 && !pendingPermission(s.data); i++) await delay(10);
   const second = pendingPermission(s.data);
   assert.equal(second.command, 'Get-Date');
   assert.throws(() => decidePermission(job, { token: first.token, decision: 'once' }));
