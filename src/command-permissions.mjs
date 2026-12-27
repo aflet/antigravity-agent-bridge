@@ -1,3 +1,4 @@
+import { ownsScratch } from './jobs.mjs';
 import { powershellProbe } from './powershell-probe.mjs';
 import { localPath, samePath } from './working-paths.mjs';
 
@@ -52,7 +53,10 @@ export async function commandPolicy(call, job, command) {
   const powershell = tool === 'powershell' || tool === 'pwsh' ||
     (process.platform === 'win32' && job.engine === 'opencode' && tool === 'shell');
   if (command.length > 4096) return;
-  if (powershell && await powershellProbe(command, job.workspace)) return { automatic: true };
+  if (powershell) {
+    const scratch = job.scratch && ownsScratch(job) ? job.scratch : undefined;
+    if (await powershellProbe(command, job.workspace, scratch) && (!scratch || ownsScratch(job))) return { automatic: true };
+  }
   if (/[\p{Cc}\p{Cf}]/u.test(command)) return;
   const lookup = /^(?:where(?:\.exe)?|command +-v|which) +([^ ]+)$/i.exec(command);
   if (lookup && toolName.test(lookup[1])) return { automatic: true };

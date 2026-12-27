@@ -1,3 +1,4 @@
+import { executionPrompt } from '../src/delivery-prompt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -68,6 +69,47 @@ const inventory = workspace => `Get-ChildItem -Force "${workspace}" | Select-Obj
 const bashTemp = String.raw`printf 'OPENCODE_TASK_TEMP=%s\n' "$OPENCODE_TASK_TEMP"; printf 'TMP=%s\nTEMP=%s\n' "$TMP" "$TEMP"`;
 
 for (const engine of ['opencode', 'dsh', 'claude']) {
+  test(engine + ' 乘法表交付仅信任本次临时文件，目录检查无须匹配标签', windows, async t => {
+    const s = scenario(t);
+    const { job, invoke } = session(s, engine);
+    const shell = shellFor(engine, s.workspace);
+    const script = "$p='WORKDIR'; Write-Output \"DIR_EXISTS=$(Test-Path -LiteralPath $p)\"; if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p -Force | Select-Object -First 20 Name,Length,Mode }; Write-Output \"TEMP=$env:OPENCODE_TASK_TEMP\"".replace('WORKDIR', s.workspace);
+    assert.equal(await invoke(shell(script)), 'allow_once');
+    assert.equal(await invoke(shell(script.replace('OPENCODE_TASK_TEMP', 'PATH')), 'deny'), 'reject_once');
+    assert.equal(await invoke(shell("$items = @(Get-ChildItem -LiteralPath . -Force); 'COUNT=' + $items.Count; $items | ForEach-Object { $_.FullName }")), 'allow_once');
+    job.ticket = path.basename(job.directory);
+    job.scratch = path.join(job.directory, 'temp');
+    job.scratchOwner = path.join(job.directory, 'temp-owner.json');
+    const temp = createScratch(job);
+    const list = '$t=$env:OPENCODE_TASK_TEMP; if (Test-Path -LiteralPath $t) { Get-ChildItem -LiteralPath $t -Force | Select-Object -First 10 Name,Length }';
+    assert.equal(await invoke(shell(list)), 'allow_once');
+    assert.equal(await invoke(shell(list + '; python build.py'), 'deny'), 'reject_once');
+    const scriptFile = path.join(temp, 'build.py');
+    const write = { kind: 'edit', name: 'write', rawInput: { path: scriptFile, content: 'print(1)' } };
+    assert.equal(await invoke(write), 'allow_once');
+    fs.writeFileSync(scriptFile, 'print(1)');
+    const patch = { kind: 'edit', name: 'edit', locations: [{ path: scriptFile }],
+      rawInput: { path: scriptFile, oldString: '1', newString: '2' } };
+    assert.equal(await invoke(patch), 'allow_once');
+    assert.equal(await invoke({ ...patch, content: [{ type: 'diff', path: scriptFile }] }), 'allow_once');
+    assert.equal(await invoke({ ...patch, locations: [{ path: s.workspace }] }, 'deny'), 'reject_once');
+    assert.equal(await invoke(write, 'deny'), 'reject_once');
+    const file = path.join(temp, 'preview.png');
+    const read = p => ({ kind: 'read', name: 'read', rawInput: { path: p } });
+    fs.writeFileSync(file, 'preview');
+    assert.equal(await invoke(read(file)), 'allow_once');
+    const link = path.join(temp, 'alias.png');
+    fs.linkSync(file, link);
+    assert.equal(await invoke(read(link), 'deny'), 'reject_once');
+    fs.unlinkSync(link);
+    cleanupScratch(job);
+    fs.mkdirSync(temp);
+    fs.writeFileSync(file, 'replacement');
+    assert.equal(await invoke(read(file), 'deny'), 'reject_once');
+    assert.equal(await invoke(shell(list), 'deny'), 'reject_once');
+    assert.deepEqual(listRules(s.data), []);
+  });
+
   test(engine + ' 原生语法树按作用范围检查位置参数、分隔符和可执行文件名', windows, async t => {
     const s = scenario(t);
     const shell = shellFor(engine, s.workspace);
@@ -164,7 +206,7 @@ for (const engine of ['opencode', 'dsh', 'claude']) {
   });
 }
 
-test('临时目录文本仅允许固定变量和匹配标签，表达式、其他变量和额外操作不自动通过', windows, async () => {
+test('临时目录标签可不同，仅允许固定变量，表达式、其他变量和额外操作不自动通过', windows, async () => {
   const job = { engine: 'claude' };
   const shell = shellFor(job.engine);
   const automatic = async command => (await commandPolicy(shell(command), job, command))?.automatic === true;
@@ -179,7 +221,7 @@ test('临时目录文本仅允许固定变量和匹配标签，表达式、其�
     ]) assert.equal(await automatic(command), true, command);
   }
   for (const command of [
-    'Write-Output "TEMP=$env:PATH"', 'Write-Output "TEMP=$env:OPENCODE_TASK_TEMP"',
+    'Write-Output "TEMP=$env:PATH"',
     'Write-Output "TEMP=${env:TEMP_EXTRA}"', 'Write-Output "TEMP=$env:TEMP$env:HOME"',
     'Write-Output "TEMP=$($env:TEMP)"', 'Write-Output "TEMP=$env:TEMP$(Get-Date)"',
     'Write-Output "TEMP=$env:TEMP`n"', 'Write-Output (Get-Date)', 'Write-Output $env:TEMP.Length',
@@ -263,7 +305,7 @@ test('目录语法解析核对所有分支、参数和管道，不执行表达�
     script.replaceAll('$dir', '$env:PATH'), script.replaceAll('$dir', '$global:target'),
     script.replace('= ', '= $(Get-Location) + '), script.replace(';', "; $dir = 'C:\\';"),
     script.replace(';', '; $dir = $dir;'), script.replace('-Force', '-Force > output'),
-    script.replace('TASK_TEMP=', 'TEMP='), script + '; & python', script + '; Write-Output $env:PATH',
+    script + '; & python', script + '; Write-Output $env:PATH',
   ]) assert.equal(await automatic(unsafe), false, unsafe);
 });
 
@@ -316,6 +358,16 @@ test('智能模式仅自动新建任务自己的临时脚本及已确认交付�
   expanded.rawInput.sandbox_permissions = 'danger-full-access';
   assert.equal(await invoke(expanded, 'deny'), 'reject_once');
   fs.writeFileSync(file, 'original');
+  const edit = (filePath, extra = {}) => ({ kind: 'edit', name: 'edit',
+    rawInput: { filePath, oldString: 'original', newString: 'updated', ...extra } });
+  assert.equal(await invoke(edit(file)), 'allow_once');
+  assert.equal(await invoke(edit(out), 'deny'), 'reject_once');
+  assert.equal(await invoke(edit(file, { command: 'python' }), 'deny'), 'reject_once');
+  const other = path.join(job.scratch, 'other.py');
+  fs.writeFileSync(other, 'original');
+  assert.equal(await invoke(edit(other), 'deny'), 'reject_once');
+  fs.linkSync(file, path.join(job.scratch, 'hardlink.py'));
+  assert.equal(await invoke(edit(file), 'deny'), 'reject_once');
   assert.equal(await invoke(make(file), 'deny'), 'reject_once');
   cleanupScratch(job);
   fs.mkdirSync(job.scratch);
@@ -418,7 +470,7 @@ test('真实生成的只读脚本逐节点核查，分析过程不运行输入',
   assert.ok(await ok(summary));
   assert.ok(!await ok(tempEntry.replace('OPENCODE_TASK_TEMP', 'PATH')));
   assert.ok(!await ok('Get-Command python | ConvertTo-Json'));
-  assert.ok(!await ok(tempAlias.replace("$env:OPENCODE_TASK_TEMP", "$env:TEMP")));
+  assert.ok(await ok(tempAlias.replace("$env:OPENCODE_TASK_TEMP", "$env:TEMP")));
   const sentinel = path.join(s.workspace, 'must-not-exist.txt');
   for (const cmd of [
     loop.replace('$_' + '.Length', '$(Get-Content file)'),
@@ -435,4 +487,14 @@ test('真实生成的只读脚本逐节点核查，分析过程不运行输入',
     'Get-Command tool; ' + ' '.repeat(4100),
   ]) assert.equal(await ok(cmd), false, cmd);
   assert.equal(fs.existsSync(sentinel), false);
+});
+
+test('PDF 执行提示只用于允许脚本的指定交付，保留原始计划和 Harness 目录边界', () => {
+  const job = { scratch: 'scratch-dir', realTargets: ['report.PDF'], engine: 'dsh' };
+  const plan = 'test plan';
+  const prompt = executionPrompt(job, plan);
+  assert.ok(prompt.startsWith(plan + '\n'));
+  assert.ok(prompt.includes(job.scratch) && prompt.includes('内存') && prompt.includes('Harness'));
+  assert.ok(!executionPrompt({ ...job, noTestCode: true }, plan).includes(job.scratch));
+  assert.ok(!executionPrompt({ ...job, realTargets: ['report.pdf.txt'] }, plan).includes(job.scratch));
 });

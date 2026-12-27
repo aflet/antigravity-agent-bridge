@@ -19,7 +19,8 @@ const invalid = Symbol('unsupported');
 function checkLabel(text, type) {
   const label = /^(?:["'])?(OPENCODE_TASK_TEMP|TASK_TEMP|TMPDIR|TMP|TEMP) *[:=]/i.exec(text)?.[1];
   if (!label) return;
-  requireSafe(type === 'temp:' + label.toUpperCase().replace(/^TASK_TEMP$/, 'OPENCODE_TASK_TEMP'));
+  // The worker maps all four variables to this current scratch directory.
+  requireSafe(type?.startsWith('temp:'));
 }
 function requireSafe(condition) { if (!condition) throw invalid; }
 function literal(node) {
@@ -34,18 +35,19 @@ function fieldSet(type) {
   throw invalid;
 }
 
-function checkTree(root, workspace) {
+function checkTree(root, workspace, scratch) {
   // Bind only values proved by the AST. Nothing is expanded from the user's environment.
   function folder(n, scope, test) {
     if (n.kind === 'VariableExpression' || n.kind === 'MemberExpression') {
       const kind = expression(n, scope);
-      requireSafe(kind === 'folder' || (test && kind === 'browser'));
+      requireSafe(kind === 'folder' || (scratch && kind === 'temp:OPENCODE_TASK_TEMP') || (test && kind === 'browser'));
       return;
     }
     const p = literal(n);
-    if (test && (browser.test(p) || temp.test('$' + p))) return;
+    if (test && (browser.test(p) || temp.test('$' + p) ||
+        /^c:\\windows\\fonts\\msyh(?:bd|l)?\.ttc$/i.test(p))) return;
     requireSafe(localPath(workspace) && (p === '.' || p === '.\\' || p === './' ||
-      (localPath(p) && !/[\[\]]/.test(p) && !p.split(/[\\/]/).some(x => x === '.' || x === '..') && samePath(p, workspace))));
+      (localPath(p) && !/[\[\]]/.test(p) && !p.split(/[\\/]/).some(x => x === '.' || x === '..') && (samePath(p, workspace) || (scratch && samePath(p, scratch))))));
   }
 
   function command(n, scope, input) {
@@ -172,7 +174,7 @@ function checkTree(root, workspace) {
     requireSafe(seen.size === 2);
   }
 
-  function expression(n, scope) {
+  function expression(n, scope, captured = false) {
     const c = n.children;
     switch (n.kind) {
       case 'ScriptBlock':
@@ -181,7 +183,7 @@ function checkTree(root, workspace) {
       case 'NamedBlock': case 'StatementBlock': {
         requireSafe(c.length > 0);
         let type;
-        for (const child of c) type = expression(child, scope);
+        for (const child of c) type = expression(child, scope, captured);
         return type;
       }
       case 'Pipeline': {
@@ -194,17 +196,18 @@ function checkTree(root, workspace) {
             type = expression(child, scope);
           }
         }
-        requireSafe(type !== 'files' || c.length > 1);
+        // A captured listing can be counted or projected without printing its contents.
+        requireSafe(type !== 'files' || c.length > 1 || captured);
         return type;
       }
       case 'ArrayExpression': case 'SubExpression':
         // A sequence can emit more than its final value. Never treat the
         // last item's type as proof of the entire collection's scope.
         requireSafe(c.length === 1 && c[0].children.length === 1);
-        return expression(c[0], scope);
+        return expression(c[0], scope, captured && n.kind === 'ArrayExpression');
       case 'CommandExpression': case 'ParenExpression':
         requireSafe(c.length === 1);
-        return expression(c[0], scope);
+        return expression(c[0], scope, captured);
       case 'AssignmentStatement': {
         requireSafe(c.length === 2 && n.meta === 'Equals' && c[0].kind === 'VariableExpression');
         const key = localName(c[0], scope);
@@ -213,7 +216,7 @@ function checkTree(root, workspace) {
           folder(c[1].children[0], scope, false);
           scope.set(key, 'folder');
         } else {
-          scope.set(key, expression(c[1], scope));
+          scope.set(key, expression(c[1], scope, c[1].kind === 'CommandExpression' && c[1].children[0]?.kind === 'ArrayExpression'));
         }
         return 'assignment';
       }
@@ -320,9 +323,9 @@ function checkTree(root, workspace) {
   expression(root, new Map());
 }
 
-export async function powershellProbe(command, workspace) {
+export async function powershellProbe(command, workspace, scratch) {
   const root = await parsePowerShell(command);
   if (!root) return false;
-  try { checkTree(root, workspace); return true; }
+  try { checkTree(root, workspace, scratch); return true; }
   catch { return false; }
 }

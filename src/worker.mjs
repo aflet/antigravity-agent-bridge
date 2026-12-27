@@ -1,3 +1,4 @@
+import { executionPrompt } from './delivery-prompt.mjs';
 import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { cleanupJob, createScratch, loadJob, writeWorkerJson } from './jobs.mjs';
 import { evaluateReport } from './outcome.mjs';
@@ -104,7 +105,7 @@ async function run(job) {
         log.on('error', error => { active.logError = error.message; });
         updateProgress();
       },
-      prompt: readFileSync(job.planFile, 'utf8') + '\n用简体中文简短汇报，只输出约定的逐行标签和交付路径。\n',
+      prompt: executionPrompt(job, readFileSync(job.planFile, 'utf8')),
     });
     active.exitCode = response.exitCode;
     monitor.read(true);

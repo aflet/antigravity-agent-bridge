@@ -32,9 +32,16 @@ function display(value) {
   return value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 320);
 }
 
-// A location alone is not proof of a read. Only a single structured, existing,
-// non-sensitive file is eligible for file-level reuse.
-function readKey(call) {
+// Scratch files are scoped to the original directory identity, never to an extension alone.
+function scratchFile(job, file) {
+  if (!job.scratch || !localPath(file) || file.split(/[\\/]/).includes('..') ||
+      sensitive.test(path.basename(file)) || !/\.(py|js|mjs|cjs|html|css|txt|csv|md|svg|png|jpg|jpeg|pdf)$/i.test(file)) return false;
+  const parent = path.dirname(file);
+  return ownsScratch(job) && (samePath(parent, job.scratch) || samePath(parent, realpathSync.native(job.scratch)));
+}
+
+const scratchRead = Symbol('task-only read');
+function readKey(call, job) {
   const input = call.rawInput;
   const view = call.title === 'str_replace_editor' && input?.command === 'view';
   const keys = view ? ['path', 'command', 'view_range'] : ['file_path', 'filePath', 'path', 'offset', 'limit', 'pages'];
@@ -43,18 +50,28 @@ function readKey(call) {
   const tool = call._meta?.claudeCode?.toolName ?? call.name;
   if (tool && !['read', 'read_file', 'str_replace_editor'].includes(tool.toLowerCase())) return;
   const paths = [input.file_path, input.filePath, input.path].filter(value => value !== undefined);
-  if (paths.length !== 1 || !localPath(paths[0]) || sensitive.test(paths[0])) return;
+  if (paths.length !== 1 || !localPath(paths[0])) return;
+  const sensitiveName = sensitive.test(paths[0]);
   try {
+    const scratch = scratchFile(job, paths[0]);
+    if (!scratch && sensitiveName) return;
     const file = realpathSync.native(paths[0]);
-    if (!localPath(file) || sensitive.test(file) || !statSync(file).isFile() ||
+    if (!localPath(file) || !statSync(file).isFile() ||
         call.locations?.some(loc => !localPath(loc.path) || realpathSync.native(loc.path) !== file)) return;
+    if (scratch) {
+      const info = lstatSync(paths[0]);
+      if (info.isFile() && info.nlink === 1 && scratchFile(job, file) &&
+          call.locations?.every(loc => scratchFile(job, loc.path)) !== false) return scratchRead;
+      return;
+    }
+    if (sensitive.test(file)) return;
     return file;
   } catch { /* A nonexistent file cannot receive a reusable grant. */ }
 }
 
 // Only structured creation of a declared output or a disposable task file.
 // This never authorizes shell execution, overwrites, or permission changes.
-function newTaskFile(call, job) {
+function newTaskFile(call, job, scripts) {
   if (call.kind !== 'edit') return false;
   const tool = call._meta?.claudeCode?.toolName ?? call.name ?? call.title;
   const input = call.rawInput;
@@ -76,10 +93,34 @@ function newTaskFile(call, job) {
     if (!output) {
       // The plugin data directory can itself be a Windows junction. Check
       // the actual job-owned temp root, never a sibling, subfolder or link.
-      if (!job.scratch || !/\.(py|js|mjs|cjs|html|css|txt|csv|md|svg|png|jpg|jpeg|pdf)$/i.test(file) ||
-          !ownsScratch(job) || (!samePath(parent, job.scratch) && !samePath(parent, realpathSync.native(job.scratch)))) return false;
+      if (!scratchFile(job, file)) return false;
     }
-    return !lstatSync(file, { throwIfNoEntry: false });
+    if (lstatSync(file, { throwIfNoEntry: false })) return false;
+    if (!output && /\.(py|js|mjs|cjs)$/i.test(file)) {
+      scripts.add(path.join(realpathSync.native(parent), path.basename(file)));
+    }
+    return true;
+  } catch { return false; }
+}
+
+// Only a structured local edit of a script this controller let the task
+// create. Never infer an edit from a command, a patch, or a displayed path.
+function editScratchScript(call, job, scripts) {
+  const input = call.rawInput;
+  const tool = call._meta?.claudeCode?.toolName ?? call.name ?? call.title;
+  if (!scripts.size || call.kind !== 'edit' || !/^edit$/i.test(tool) || !input) return false;
+  const keys = input.filePath !== undefined || input.path !== undefined
+    ? [input.path !== undefined ? 'path' : 'filePath', 'oldString', 'newString', 'replaceAll']
+    : ['file_path', 'old_string', 'new_string', 'replace_all'];
+  const [file, before, after, all] = keys.map(k => input[k]);
+  if (typeof before !== 'string' || !before || typeof after !== 'string' ||
+      (all !== undefined && typeof all !== 'boolean') || Object.keys(input).some(k => !keys.includes(k))) return false;
+  try {
+    if (!scratchFile(job, file) || !scripts.has(realpathSync.native(file))) return false;
+    const info = lstatSync(file);
+    return info.isFile() && info.nlink === 1 &&
+      !call.locations?.some(loc => !localPath(loc.path) || !samePath(loc.path, file)) &&
+      !call.content?.some(block => block.type === 'diff' && (!localPath(block.path) || !samePath(block.path, file)));
   } catch { return false; }
 }
 
@@ -135,6 +176,7 @@ export function decidePermission(job, { token, decision, conversationId }) {
 
 export function permissionController(job, { lifetime = 300_000 } = {}) {
   const allowed = new Set();
+  const scripts = new Set();
   let tail = Promise.resolve();
   let problem = '';
   async function handle({ toolCall, options }, signal) {
@@ -157,7 +199,8 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
     }
     // Keep saved decisions in the bridge, where their exact scope is shown
     // and revocable. The agent receives a fresh allow_once on each match.
-    const key = readKey(call);
+    const read = readKey(call, job);
+    const key = read === scratchRead ? undefined : read;
     const smart = job.permissionMode === 'smart';
     const command = await commandPolicy(call, job, info.command);
     if (signal.aborted || existsSync(job.stopRequest)) return cancelled;
@@ -172,7 +215,8 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
     if (effect === 'deny') return deny('此项目已阻止该操作，可在授权管理中撤销');
     const identity = target && JSON.stringify(target);
     if (smart && (command?.automatic || effect === 'allow' || allowed.has(identity) ||
-        (key && inScope(job, key)) || newTaskFile(call, job))) {
+        read === scratchRead || (key && inScope(job, key)) ||
+        newTaskFile(call, job, scripts) || editScratchScript(call, job, scripts))) {
       return selected(accept[0]);
     }
     const token = randomUUID();
@@ -187,7 +231,7 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
         if (existsSync(answer)) {
           const response = readJson(answer);
           if (response.token !== token || !['once', 'task', 'always', 'block'].includes(response.decision)) return deny('用户已拒绝本次操作');
-          if (key && readKey(call) !== key) return deny('文件指向已变更');
+          if (key && readKey(call, job) !== key) return deny('文件指向已变更');
           if (currentRule() === 'deny') return deny('此项目已阻止该操作');
           if (response.decision !== 'once' && !reusable) return deny('此操作只支持单次确认');
           if (response.decision === 'task') allowed.add(identity);
@@ -196,7 +240,7 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
             try {
               await withRuleWrite(root, () => {
                 if (signal.aborted || existsSync(job.stopRequest) || Date.now() >= expiresAt ||
-                    (key && readKey(call) !== key) || currentRule() === 'deny') throw new Error();
+                    (key && readKey(call, job) !== key) || currentRule() === 'deny') throw new Error();
                 rememberRule(root, job.workspace, target, blocked ? 'deny' : 'allow');
               });
             }
