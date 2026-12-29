@@ -2,7 +2,7 @@ import { t } from './i18n.mjs';
 
 // A project can override a global model, while a global null follows Harness.
 // Keep both kinds of default as an empty selection, never a snapshot of the ID.
-export function dshModelPicker(scope, request, onChange, onDefaultTeam) {
+export function dshModelPicker(scope, request, onChange, onDefaultTeam, renderEffort) {
   const byId = (id) => document.getElementById(scope + '-dsh-' + id);
   const model = byId('model');
   const info = byId('model-info');
@@ -29,6 +29,7 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam) {
     const raw = model.value;
     const inheritSelected = conversationScope ? raw === inheritMarker : raw === '';
     const explicit = inheritSelected ? inherited : (raw || '');
+    const effortHint = renderEffort?.(catalog, explicit, Boolean(pending));
     let message = '';
     if (pending) message = t('正在读取 Harness 模型…', 'Loading Harness models…');
     else if (failed) message = t('无法读取 Harness 模型，请检查配置后刷新。', 'Could not load Harness models. Check your configuration and refresh.');
@@ -36,7 +37,7 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam) {
       message = t('所选模型未列出。已保留选择，请刷新或重新选择。', 'Selected model unavailable. Your selection was kept. Refresh or choose another model.');
     } else if (catalog && !catalog.models.length) {
       message = t('Harness 暂未列出可用模型。', 'Harness has no available models.');
-    }
+    } else if (effortHint) message = effortHint;
     feedback.textContent = message;
     feedback.hidden = !message;
     feedback.dataset.level = failed ? 'error' : message && !pending ? 'warning' : '';
@@ -67,7 +68,7 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam) {
     const encoded = conversationScope
       ? (selection === null || selection === undefined ? inheritMarker : selection)
       : (selection ?? '');
-    if (!force && model.value === encoded && model.childElementCount) return;
+    if (!force && model.value === encoded && model.childElementCount) return update();
     const label = inheritLabel();
     const fallback = inherited || catalog?.defaultModel;
     const firstLabel = label + (fallback ? ' · ' + describe(fallback) : '');
@@ -150,9 +151,9 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam) {
     return onChange({ dshModel: selectionOf() });
   });
   return {
-    render, load, reset, value: selectionOf,
+    render, load, reset, update, value: selectionOf,
     inherit(id) {
-      if (inherited === id) return;
+      if (inherited === id) return update();
       inherited = id;
       render(selectionOf(), true);
     },

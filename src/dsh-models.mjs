@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isMap, isScalar, isSeq } from 'yaml';
+import { dshEfforts } from './engines.mjs';
 
 const piAdapter = '@deepseek-ai/dsh-llm-pi-ai';
 const officialAdapter = '@deepseek-ai/dsh-llm-deepseek-api-key';
@@ -40,6 +41,19 @@ export function plain(value) {
 export function profileRow(rows, id) {
   const matches = rows.filter((item) => isMap(item) && scalar(item, 'id') === id);
   return matches.length === 1 && plain(matches[0]) ? matches[0] : undefined;
+}
+
+// Only expose known level IDs. Their values are provider-specific mappings,
+// and an absent declaration can inherit an installed catalog at runtime.
+function configuredEfforts(item) {
+  const levels = item.get('reasoningEfforts', true);
+  if (isScalar(levels) && !levels.tag && levels.value === false) return [];
+  if (!plain(levels)) return;
+  return dshEfforts.filter(id => {
+    const wire = levels.get(id, true);
+    return isScalar(wire) && !wire.tag && ((id === 'off' && wire.value === null) ||
+      (typeof wire.value === 'string' && wire.value.length > 0));
+  });
 }
 
 // A standalone provider row replaces, rather than merges with, the adapter
@@ -110,17 +124,19 @@ export async function dshCatalog(doc, cli) {
     ? modelId(scalar(config, 'provider'), scalar(config, 'model')) : '';
   const models = new Set();
   const names = {};
-  function add(provider, model, label) {
+  const variants = {};
+  function add(provider, model, label, efforts) {
     const full = modelId(provider, model);
     if (!full || models.has(full)) return;
     models.add(full);
     const name = safeName(label);
     if (name) names[full] = name;
+    if (efforts !== undefined) variants[full] = efforts;
   }
   function addConfigured(provider, list) {
     if (!isSeq(list) || list.tag) return;
     for (const item of list.items) {
-      if (plain(item)) add(provider, scalar(item, 'id'), scalar(item, 'name'));
+      if (plain(item)) add(provider, scalar(item, 'id'), scalar(item, 'name'), configuredEfforts(item));
     }
   }
   // If a route relies on a dynamic or built-in catalog, its configured
@@ -142,7 +158,8 @@ export async function dshCatalog(doc, cli) {
     if (plain(options) && options.has('models')) addConfigured(provider, options.get('models', true));
     else if (options === undefined || plain(options)) {
       if (!options?.has('baseURL')) {
-        for (const entry of await officialDefaults(cli)) add(provider, entry.id, entry.name);
+        const levels = scalar(options, 'thinking') === 'disabled' ? ['off'] : ['off', 'low', 'high', 'max'];
+        for (const entry of await officialDefaults(cli)) add(provider, entry.id, entry.name, levels);
       }
       addCurrent(provider);
     }
@@ -152,5 +169,7 @@ export async function dshCatalog(doc, cli) {
   const board = team?.get('config', true);
   const defaultTeam = plain(board) && [undefined, false].includes(scalar(team, 'disabled')) &&
     scalar(board, 'defaultEnabled') === true;
-  return { models: [...models], names, defaultModel: models.has(current) ? current : '', ...(defaultTeam && { defaultTeam }) };
+  const defaultModel = models.has(current) ? current : '';
+  return { models: [...models], names, defaultModel, ...(defaultModel && { currentModel: defaultModel }),
+    ...(Object.keys(variants).length && { variants }), ...(defaultTeam && { defaultTeam }) };
 }

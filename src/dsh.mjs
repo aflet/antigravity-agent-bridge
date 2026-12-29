@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { isMap, isScalar, isSeq, parseDocument, stringify } from 'yaml';
 import { checkDshCredential } from './dsh-credentials.mjs';
 import { dshCatalog, isDshModel } from './dsh-models.mjs';
+import { dshEfforts } from './engines.mjs';
 import { readyFile } from '../skills/opencode-execute/guard/test-writes.mjs';
 import { cliCommand, findCli } from './cli.mjs';
 
@@ -173,7 +174,7 @@ async function taskPatch(cli, workspace, env, { noTestCode, dshModel, dshEffort,
   const scratch = env.OPENCODE_TASK_TEMP;
   if (!scratch || !path.isAbsolute(scratch)) throw new Error('缺少 DeepSeek Harness 任务临时目录。');
   if (dshModel != null && dshModel !== '' && !isDshModel(dshModel)) throw new Error('DeepSeek Harness 模型选项无效。');
-  if (dshEffort != null && !['off', 'low', 'high', 'max'].includes(dshEffort)) {
+  if (dshEffort != null && !dshEfforts.includes(dshEffort)) {
     throw new Error('DeepSeek Harness 推理等级无效。');
   }
   if (dshTeam != null && typeof dshTeam !== 'boolean') throw new Error('DeepSeek Harness 团队协作选项无效。');

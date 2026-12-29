@@ -37,7 +37,7 @@ test('列出所有有效 pi-ai 路由，过滤非模型字段、动态表达式�
   assert.deepEqual(result, {
     models: ['magpie/auto/deepseek-v4.1-flash', 'magpie/auto/fast', 'magpie/auto/other', 'remote/new'],
     names: { 'magpie/auto/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash — workbuddy · 路由 (1)', 'remote/new': 'Remote' },
-    defaultModel: 'magpie/auto/deepseek-v4.1-flash',
+    defaultModel: 'magpie/auto/deepseek-v4.1-flash', currentModel: 'magpie/auto/deepseek-v4.1-flash',
   });
   for (const rows of [[overlay, source], [source, { ...overlay, disabled: true }]]) {
     const catalog = await dshCatalog(profile(selection, ...rows));
@@ -49,6 +49,30 @@ test('列出所有有效 pi-ai 路由，过滤非模型字段、动态表达式�
     '        models: [{ id: !!js ctx.PRIVATE }, { id: demo, name: !!js ctx.PRIVATE }]', { logLevel: 'silent' });
   assert.deepEqual(await dshCatalog(dynamic), { models: ['demo/demo'], names: {}, defaultModel: '' });
   await assert.rejects(dshCatalog(null), /ACP/);
+});
+
+test('Harness 按模型列出推理等级，保留多段 ID，只发布安全等级名称', async () => {
+  const qwen = 'qwenwork/qwen4-max';
+  const list = { name: adapter, config: { providers: { magpie: { models: [
+    { id: qwen, reasoningEfforts: { xhigh: 'PRIVATE_WIRE', off: 'none', low: 'low', high: 'high', PRIVATE: 'PRIVATE' } },
+    { id: 'other', reasoningEfforts: { max: 'max', medium: 'medium', minimal: 'minimal', off: null } },
+    { id: 'unknown' },
+    { id: 'no-thinking', reasoningEfforts: false },
+    { id: 'sk-PRIVATE', reasoningEfforts: { high: 'high' } },
+  ] } } } };
+  const catalog = await dshCatalog(profile({ ...selection, config: { provider: 'magpie', model: qwen } }, list));
+  assert.equal(catalog.currentModel, 'magpie/' + qwen);
+  assert.deepEqual(catalog.variants, {
+    ['magpie/' + qwen]: ['off', 'low', 'high', 'xhigh'],
+    'magpie/other': ['off', 'minimal', 'medium', 'max'],
+    'magpie/no-thinking': [],
+  });
+  assert.equal(catalog.variants['magpie/unknown'], undefined);
+  assert.doesNotMatch(JSON.stringify(catalog), /PRIVATE/);
+  const overlay = { name: adapter + '/provider', config: { provider: 'magpie', models: [
+    { id: qwen, reasoningEfforts: { high: 'high', max: 'max' } },
+  ] } };
+  assert.deepEqual((await dshCatalog(profile(list, overlay))).variants, { ['magpie/' + qwen]: ['high', 'max'] });
 });
 
 test('不猜测目录，支持实际配置的默认模型，显式空目录不能复活已撤销的选择', async () => {
@@ -79,6 +103,8 @@ test('官方 API 按本机已核对的适配器版本列出默认目录，显式
     const result = await catalog();
     assert.deepEqual(result.models, ['deepseek-official/deepseek-flash', 'deepseek-official/deepseek-v4-pro']);
     assert.equal(result.names[result.models[0]], 'DeepSeek-V4.1-Flash');
+    assert.deepEqual(result.variants[result.models[0]], ['off', 'low', 'high', 'max']);
+    assert.deepEqual((await catalog({ thinking: 'disabled' })).variants[result.models[0]], ['off']);
     assert.deepEqual((await catalog({ models: [{ id: 'custom' }] })).models, ['deepseek-official/custom']);
     assert.deepEqual((await catalog({ models: [] })).models, []);
     assert.deepEqual((await catalog({ baseURL: 'https://example.org' })).models, []);

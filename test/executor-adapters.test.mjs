@@ -3,6 +3,63 @@ import test from 'node:test';
 import { acpFailure, configureSession } from '../src/acp.mjs';
 import { engineIds } from '../src/engines.mjs';
 import { executorAdapters } from '../src/executor-adapters.mjs';
+import { effortOptions, recommendEffort } from '../src/effort-options.mjs';
+
+test('模型默认、明确无等级和未知能力分开处理，推荐最高常规等级，不猜测自定义名称', () => {
+  const catalog = { defaultModel: 'lab/a', variants: { 'lab/a': ['high', 'off', 'xhigh', 'low'], 'lab/b': [] } };
+  const levels = effortOptions('dsh', catalog, '');
+  assert.deepEqual(levels, ['off', 'low', 'high', 'xhigh']);
+  assert.equal(recommendEffort(levels, 'max'), 'xhigh');
+  for (const value of ['off', 'high', 'default', '', null]) assert.equal(recommendEffort(levels, value), value);
+  assert.equal(recommendEffort(effortOptions('dsh', catalog, 'lab/b'), 'max'), '');
+  assert.equal(recommendEffort(effortOptions('dsh', catalog, 'lab/c'), 'max'), 'max');
+  assert.equal(recommendEffort(['low', 'high', 'max'], 'xhigh'), 'max');
+  assert.equal(recommendEffort(['custom'], 'max'), '');
+  assert.equal(recommendEffort(['custom'], 'custom'), 'custom');
+});
+
+test('三个执行器使用换模型后返回的最新等级，拒绝失效档位且不静默改档', async () => {
+  for (const job of [
+    { engine: 'dsh', dshModel: 'magpie/qwenwork/qwen4-max', dshEffort: 'max' },
+    { engine: 'opencode', model: 'lab/a#max' },
+    { engine: 'claude', claudeModel: 'opus', claudeEffort: 'max' },
+  ]) {
+    const id = job.engine === 'dsh' ? 'reasoning_effort' : 'effort';
+    const created = { sessionId: 's', configOptions: [
+      { id: 'mode', currentValue: 'build' },
+      { id: 'model', currentValue: 'old', options: [{ value: 'opus' }] },
+      { id, currentValue: 'high', options: [{ value: 'max' }] },
+    ] };
+    const calls = [];
+    await assert.rejects(configureSession(job, created, async (_, { configId, value }) => {
+      calls.push(configId);
+      return { configOptions: [
+        { id: 'model', currentValue: value },
+        { id, currentValue: 'high', options: [{ group: 'local', options: [{ value: 'xhigh' }, { value: 'high' }] }] },
+      ] };
+    }), /当前模型未提供所选推理等级。建议改用 xhigh。未发送任务/);
+    assert.deepEqual(calls, ['model']);
+  }
+});
+
+test('ACP 未公布选项且拒绝变更时，区分模型和推理等级，原始异常不得透传', async () => {
+  for (const [job, id, expected] of [
+    [{ engine: 'dsh', dshModel: 'lab/b' }, 'model', /拒绝了所选模型/],
+    [{ engine: 'dsh', dshEffort: 'max' }, 'reasoning_effort', /拒绝了所选推理等级/],
+    [{ engine: 'opencode', model: 'lab/b#xhigh' }, 'effort', /拒绝了所选推理等级/],
+  ]) {
+    const configOptions = [{ id: 'mode', currentValue: 'build' }, { id, currentValue: 'old' }];
+    if (id !== 'model') configOptions.push({ id: 'model', currentValue: 'lab/b' });
+    await assert.rejects(configureSession(job, { sessionId: 's', configOptions }, async () => {
+      throw Object.assign(new Error('PRIVATE'), { code: -32602 });
+    }), error => {
+      const message = acpFailure(job.engine, error, 'PRIVATE', '配置');
+      assert.match(message, expected);
+      assert.doesNotMatch(message, /PRIVATE/);
+      return true;
+    });
+  }
+});
 
 test('执行器适配器与可选引擎一一对应，配置顺序和模型编码遵循各自的 ACP 接口', async () => {
   assert.deepEqual(Object.keys(executorAdapters).sort(), [...engineIds].sort());
@@ -20,7 +77,8 @@ test('执行器适配器与可选引擎一一对应，配置顺序和模型编�
       assert.equal(sessionId, 's');
       changes.push([configId, value]);
       configOptions = configOptions.map(option => option.id === configId ? { ...option, currentValue: value }
-        : option.id === 'effort' ? { ...option, options: [{ value: 'max' }] } : option);
+        : option.id === 'effort' ? { ...option, options: [{ value: 'max' }] }
+        : option.id === 'reasoning_effort' ? { ...option, options: [{ value: 'high' }] } : option);
       return { configOptions };
     });
     assert.deepEqual(changes, expected);

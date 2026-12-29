@@ -36,7 +36,17 @@ export async function configureSession(job, created, request, catalogOnly = fals
     if (current() === value) return;
     const issue = engineName(job.engine) + ' 无法确认 ACP 选项 ' + configId + '，未发送任务。';
     if (current() === undefined) throw new TaskError(issue);
-    const result = await request(session.setConfigOption, { sessionId: created.sessionId, configId, value });
+    let result;
+    try {
+      result = await request(session.setConfigOption, { sessionId: created.sessionId, configId, value });
+    } catch (error) {
+      if (error?.code !== -32602) throw error;
+      if (configId === 'model') throw new TaskError(engineName(job.engine) + ' 拒绝了所选模型，请刷新模型列表后重新选择。未发送任务。');
+      if (configId === 'effort' || configId === 'reasoning_effort') {
+        throw new TaskError(engineName(job.engine) + ' 拒绝了所选推理等级，请刷新模型列表后重新选择。未发送任务。');
+      }
+      throw error;
+    }
     options = result.configOptions;
     if (current() !== value) throw new TaskError(issue);
   }

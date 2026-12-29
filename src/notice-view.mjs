@@ -55,6 +55,10 @@ export function notice(message) {
   if (!isEnglish() || !message || typeof message !== 'string') return message;
   if (notices.has(message)) return notices.get(message);
   return message
+    .replace(/^(.+) 当前模型未提供所选推理等级。建议改用 (\w+)。未发送任务。$/, '$1 does not offer the selected reasoning effort for this model. Try $2. No task was sent.')
+    .replace(/^(.+) 当前模型未提供所选推理等级。请改用模型默认等级。未发送任务。$/, '$1 does not offer the selected reasoning effort for this model. Use the model default. No task was sent.')
+    .replace(/^(.+) 拒绝了所选推理等级，请刷新模型列表后重新选择。未发送任务。$/, '$1 rejected the selected reasoning effort. Refresh models and choose again. No task was sent.')
+    .replace(/^(.+) 拒绝了所选模型，请刷新模型列表后重新选择。未发送任务。$/, '$1 rejected the selected model. Refresh models and choose again. No task was sent.')
     .replace(/^(.+) ACP 协议版本不兼容。$/, '$1 uses an incompatible ACP version.')
     .replace(/^(.+) ACP 任务未完成，结束原因 (\w+)。$/, '$1 ended the ACP turn early ($2).')
     .replace(/^(.+) 无法确认 ACP 选项 (\w+)，未发送任务。$/, '$1 could not confirm ACP option $2. The task was withheld.')

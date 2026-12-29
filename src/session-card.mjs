@@ -1,4 +1,5 @@
 import { engineName, outputTokenKeys } from './engines.mjs';
+import { effortOptions, recommendEffort } from './effort-options.mjs';
 import { t, isEnglish } from './i18n.mjs';
 import { checkPresetAvailability, presetToConversationOverrides } from './preset-utils.mjs';
 
@@ -27,6 +28,7 @@ export function sessionConfigView({ request, onViewChange }) {
 
   let session;
   let proposal;
+  let checkedProposal;
   let sourcePreset;
   let undo;
   let busy = false;
@@ -227,6 +229,7 @@ export function sessionConfigView({ request, onViewChange }) {
         return;
       }
       proposal = presetToConversationOverrides(preset);
+      checkedProposal = proposal;
       sourcePreset = preset;
     } catch {
       if (session === current) showPresetNote('无法读取模型列表，原有配置已保留。',
@@ -237,6 +240,30 @@ export function sessionConfigView({ request, onViewChange }) {
         render();
       }
     }
+  }
+
+  // A typed request may specify a new model but leave an old inherited effort.
+  // Check only the proposed selection, never unrelated alias or pause changes.
+  async function checkEffort(current, patch) {
+    const { sessionToken, conversation } = current;
+    const local = { ...conversation.overrides, ...patch };
+    const resolve = key => local[key] ?? conversation.inherited?.[key];
+    const engine = resolve('engine') || conversation.effective?.engine || 'opencode';
+    const modelKey = engine === 'opencode' ? 'model' : engine + 'Model';
+    const effortKey = engine === 'opencode' ? 'model' : engine + 'Effort';
+    if (!Object.hasOwn(patch, modelKey) && !Object.hasOwn(patch, effortKey)) return;
+    const selection = resolve(modelKey) || '';
+    const [model, effort] = engine === 'opencode' ? selection.split('#') : [selection, resolve(effortKey)];
+    if (!effort || effort === 'default') return;
+    const { workspace } = conversation;
+    const catalog = await request('opencode_list_models', {
+      sessionToken, engine, ...(workspace && { workspace }),
+      ...(engine === 'claude' && model && { claudeModel: model }),
+    });
+    const next = recommendEffort(effortOptions(engine, catalog, model), effort);
+    if (next === effort) return;
+    const value = engine === 'opencode' ? (next ? model + '#' + next : model) : (next || 'default');
+    return { effortKey, value, effort, next };
   }
 
   // The only writes from chat are explicit confirmation and explicit undo.
@@ -252,6 +279,20 @@ export function sessionConfigView({ request, onViewChange }) {
     error = status = null;
     render();
     try {
+      if (patch && !proposal.reset && proposal !== checkedProposal) {
+        const alternative = await checkEffort(current, patch.after.overrides);
+        if (session !== current) return;
+        if (alternative) {
+          const { effortKey, value, effort, next } = alternative;
+          proposal = { ...proposal, [effortKey]: value };
+          checkedProposal = proposal;
+          status = [
+            '当前模型不支持 ' + effort + '，推荐 ' + (next || '模型默认') + '。尚未保存，请核对后确认。',
+            'This model does not support ' + effort + '. Recommended: ' + (next || 'model default') + '. Review before applying.',
+          ];
+          return;
+        }
+      }
       const saved = await request('opencode_conversation', {
         sessionToken, action: 'save', conversationId, ...(workspace && { workspace }),
         ...(revert ? undo : patch.after),
@@ -284,7 +325,7 @@ export function sessionConfigView({ request, onViewChange }) {
   presetApply.addEventListener('click', previewPreset);
 
   function reset() {
-    session = proposal = sourcePreset = undo = status = error = presetStatus = null;
+    session = proposal = checkedProposal = sourcePreset = undo = status = error = presetStatus = null;
     busy = false;
     presets = [];
     presetSelect.value = '';

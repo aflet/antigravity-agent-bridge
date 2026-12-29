@@ -111,7 +111,7 @@ test('模型列表按引擎和工作区缓存，手动刷新，空列表和失�
   const list = (options = {}) => panel(a, 'list_models', { engine: 'dsh', ...options });
   const workspace = s.workspace;
   const first = await list();
-  assert.deepEqual(first, { models: [globalModel, projectModel], defaultModel: globalModel,
+  assert.deepEqual(first, { models: [globalModel, projectModel], defaultModel: globalModel, currentModel: globalModel,
     names: { [globalModel]: 'A', [projectModel]: 'B' } });
   assert.deepEqual((await panel(a, 'list_models')).models, ['fake/a', 'fake/b']);
   s.localProfile(profile(['a']));
@@ -135,6 +135,35 @@ test('模型列表按引擎和工作区缓存，手动刷新，空列表和失�
   s.localProfile(profile(['a']));
   assert.deepEqual(await list({ workspace }), one);
   assert.equal(s.reads(), 6);
+  assert.deepEqual(s.jobs(), []);
+});
+
+test('Harness 按工作区返回独立的模型等级，XHigh 贯通全局、项目、会话和预设', windows, async t => {
+  const s = engines(t);
+  const a = await s.start();
+  const rows = JSON.parse(profile());
+  const [first, second] = rows.at(-1).config.providers.magpie.models;
+  first.reasoningEfforts = { high: 'high', max: 'max' };
+  second.reasoningEfforts = { off: 'none', low: 'low', high: 'high', xhigh: 'PRIVATE_WIRE' };
+  s.localProfile(JSON.stringify(rows));
+  const catalog = await panel(a, 'list_models', { engine: 'dsh', workspace: s.workspace });
+  assert.deepEqual(catalog.variants, {
+    [globalModel]: ['high', 'max'], [projectModel]: ['off', 'low', 'high', 'xhigh'],
+  });
+  assert.doesNotMatch(JSON.stringify(catalog), /PRIVATE_WIRE/);
+  const args = { engine: 'dsh', dshModel: projectModel, dshEffort: 'xhigh' };
+  assert.equal((await panel(a, 'switch', args)).dshEffort, 'xhigh');
+  await panel(a, 'switch', { dshModel: globalModel, dshEffort: 'max' });
+  assert.equal((await project(a, s.workspace, args)).overrides.dshEffort, 'xhigh');
+  const chat = { workspace: s.workspace, conversationId: randomUUID() };
+  await panel(a, 'conversation', { ...chat, action: 'save', overrides: args });
+  await panel(a, 'preset', { name: 'Qwen', action: 'create', ...args });
+  await a.close();
+  const b = await s.start();
+  assert.equal((await panel(b, 'switch')).dshEffort, 'max');
+  assert.equal((await project(b, s.workspace)).effective.dshEffort, 'xhigh');
+  assert.equal((await panel(b, 'conversation', { ...chat, action: 'read' })).effective.dshEffort, 'xhigh');
+  assert.equal((await panel(b, 'preset', { action: 'list' })).presets[0].dshEffort, 'xhigh');
   assert.deepEqual(s.jobs(), []);
 });
 

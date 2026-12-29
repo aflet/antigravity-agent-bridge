@@ -4,7 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { conversationStore } from './conversations.mjs';
 import { isDshModel } from './dsh-models.mjs';
-import { claudeEfforts, defaultOutputTokens, engineIds, harnessOptions, isClaudeModel, outputTokenKeys, teamSetting } from './engines.mjs';
+import { claudeEfforts, defaultOutputTokens, dshEfforts, engineIds, harnessOptions, isClaudeModel, outputTokenKeys, teamSetting } from './engines.mjs';
 import { readJson, writeJson } from './jobs.mjs';
 import { presetStore } from './presets.mjs';
 import { projectStore } from './projects.mjs';
@@ -24,7 +24,7 @@ export const presetClaudeModelSchema = z.string().refine((value) => value === ''
 export const claudeSchema = z.object({ claudeModel: claudeModelSchema, claudeEffort: z.enum(['default', ...claudeEfforts]).nullable().optional() });
 export const harnessSchema = z.object({
   dshModel: presetDshModelSchema.nullable().optional(),
-  dshEffort: z.enum(['off', 'low', 'high', 'max']).nullable().optional(),
+  dshEffort: z.enum(dshEfforts).nullable().optional(),
   dshTeam: z.boolean().nullable().optional(),
 });
 export const storedTeam = z.preprocess(teamSetting, harnessSchema.shape.dshTeam);
@@ -66,7 +66,7 @@ export const conversationOverridesSchema = z.object({
   engine: engineSchema.nullable().optional(),
   model: modelSchema.nullable().optional(),
   dshModel: harnessSchema.shape.dshModel,
-  dshEffort: z.enum(['default', 'off', 'low', 'high', 'max']).nullable().optional(),
+  dshEffort: z.enum(['default', ...dshEfforts]).nullable().optional(),
   dshTeam: harnessSchema.shape.dshTeam,
   claudeModel: presetClaudeModelSchema.nullable().optional(),
   claudeEffort: claudeSchema.shape.claudeEffort,

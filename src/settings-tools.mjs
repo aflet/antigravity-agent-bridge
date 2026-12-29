@@ -166,7 +166,7 @@ export function registerSettingsTools(server, {
       engine: engineSchema.optional(),
       model: modelSchema.optional(),
       dshModel: presetDshModelSchema.optional(),
-      dshEffort: z.enum(['default', 'off', 'low', 'high', 'max']).nullable().optional(),
+      dshEffort: conversationOverridesSchema.shape.dshEffort,
       dshTeam: z.boolean().nullable().optional(),
       claudeModel: presetClaudeModelSchema.optional(),
       claudeEffort: z.enum(['default', ...claudeEfforts]).nullable().optional(),

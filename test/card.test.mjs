@@ -531,6 +531,70 @@ test('本次会话配置保留用户正在编辑的三项，确认后才提交�
   assert.equal(ui.element('last').className, '');
 });
 
+test('三执行器确认卡按当前模型预选支持的最高等级，不能在目录返回前提交旧档位', async () => {
+  for (const [engine, model, levels] of [
+    ['dsh', 'magpie/qwenwork/qwen4-max', ['off', 'low', 'high', 'xhigh']],
+    ['opencode', 'fake/a', ['high', 'low', 'xhigh']],
+    ['claude', 'opus', ['high', 'xhigh']],
+  ]) {
+    const catalog = Promise.withResolvers();
+    const defaults = { ...awaitingChoice.choice.defaults, [engine]: { engine, model, effort: 'max' } };
+    const state = { ...awaitingChoice, choice: { ...awaitingChoice.choice, engine, defaults } };
+    let decision;
+    const ui = card((name, args) => {
+      if (name === 'opencode_job_status') return decision ? running : state;
+      if (name === 'opencode_list_models') return catalog.promise;
+      assert.equal(name, 'opencode_execution_choice');
+      decision = args;
+      return { status: 'accepted', ticket: state.ticket };
+    });
+    await ui.open({ structuredContent: { ticket: state.ticket, status: 'awaiting_confirmation' } });
+    const host = ui.element('execution-choice');
+    const confirm = findButton(host, '确认执行');
+    assert.equal(confirm.disabled, true);
+    assert.equal(findButton(host, '取消').disabled, false);
+    await confirm.listeners.click();
+    assert.equal(decision, undefined);
+    catalog.resolve({ models: [model], ...(engine === 'claude' ? { efforts: levels } : { variants: { [model]: levels } }) });
+    await flush();
+    const fields = host.items[0].items.find(item => item.className === 'choice-fields');
+    const effort = fields.items[1].items[1];
+    assert.equal(effort.value, 'xhigh');
+    assert.equal(effort.items.some(option => option.value === 'max'), false);
+    assert.match(textOf(host), /不支持 max.*xhigh/);
+    assert.equal(defaults[engine].effort, 'max');
+    assert.equal(decision, undefined);
+    await confirm.listeners.click();
+    assert.deepEqual({ ...decision.selection }, { engine, model, effort: 'xhigh' });
+    await ui.teardown();
+  }
+});
+
+test('Harness 在支持 Max 和仅支持 XHigh 的模型间切换，手动改档后保持本次选择', async () => {
+  const a = 'lab/first', b = 'lab/second';
+  const defaults = { ...awaitingChoice.choice.defaults, dsh: { engine: 'dsh', model: a, effort: 'max' } };
+  const state = { ...awaitingChoice, choice: { ...awaitingChoice.choice, engine: 'dsh', defaults } };
+  const ui = card(name => name === 'opencode_job_status' ? state : {
+    models: [a, b], variants: { [a]: ['high', 'max'], [b]: ['high', 'xhigh'] },
+  });
+  await ui.open({ structuredContent: { ticket: state.ticket, status: 'awaiting_confirmation' } });
+  const host = ui.element('execution-choice');
+  const fields = host.items[0].items.find(item => item.className === 'choice-fields');
+  const [model, effort] = fields.items.map(field => field.items[1]);
+  const select = id => { model.value = id; model.listeners.change(); };
+  assert.equal(effort.value, 'max');
+  select(b);
+  assert.equal(effort.value, 'xhigh');
+  select(a);
+  assert.equal(effort.value, 'max');
+  select(b);
+  effort.value = 'high';
+  effort.listeners.change();
+  select(a);
+  assert.equal(effort.value, 'high');
+  await ui.teardown();
+});
+
 test('宿主重新挂载卡片只恢复同一待确认任务的选择，新任务仍使用项目默认值', async () => {
   const cache = new Map();
   const sessionStorage = { setItem: (key, value) => cache.set(key, value),

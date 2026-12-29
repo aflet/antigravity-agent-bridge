@@ -1,4 +1,5 @@
-import { claudeEfforts, engineIds, engineName } from './engines.mjs';
+import { claudeEfforts, dshEfforts, engineIds, engineName } from './engines.mjs';
+import { effortOptions, recommendEffort } from './effort-options.mjs';
 import { runAccess } from './access-view.mjs';
 import { levelLabel } from './model-view.mjs';
 import { t } from './i18n.mjs';
@@ -80,7 +81,7 @@ export function showExecutionChoice(host, request, job, valid, finish) {
   host.replaceChildren(root);
   host.hidden = false;
 
-  let draft, catalog, loading, submitting = false, revision = 0;
+  let draft, catalog, preferredEffort, loading, submitting = false, revision = 0;
   function rememberDraft() {
     try {
       sessionStorage.setItem(storageKey, JSON.stringify({ expiresAt: choice.expiresAt, workspace: access?.workspace(), ...draft,
@@ -124,6 +125,22 @@ export function showExecutionChoice(host, request, job, valid, finish) {
     note.dataset.level = level;
   }
 
+  // A recommendation changes only this draft. Switching back to a capable
+  // model restores the user's original choice until they explicitly edit it.
+  function reconcileEffort() {
+    const { engine, model } = draft;
+    const available = effortOptions(engine, catalog, model);
+    draft.effort = engine === 'opencode' && !model ? '' : recommendEffort(available, preferredEffort);
+    if (draft.effort !== preferredEffort) {
+      const suggested = draft.effort ? levelLabel(draft.effort) : t('模型默认', 'Model default');
+      message(t('当前模型不支持 ', 'This model does not support ') + preferredEffort +
+        t('，本次已预选 ', '. Suggested for this run: ') + suggested +
+        t('。原配置不变。', '. Saved settings are unchanged.'), 'warning');
+    } else if (model && !catalog?.models?.includes(model)) {
+      message(t('当前模型未在列表中，已保留原选择。', 'The selected model is not listed. Your choice was kept.'), 'warning');
+    } else message();
+  }
+
   function draw() {
     const { engine } = draft;
     for (const [id, control] of controls) {
@@ -141,17 +158,17 @@ export function showExecutionChoice(host, request, job, valid, finish) {
       new Option(names.get(label(id)) > 1 ? label(id) + ' · ' + id : label(id), id)));
     model.value = draft.model;
     model.title = draft.model || follow;
-    const levels = new Set(engine === 'dsh' ? ['off', 'low', 'high', 'max']
-      : engine === 'claude' ? (catalog?.efforts ?? claudeEfforts) : (catalog?.variants?.[draft.model] ?? []));
-    if (draft.effort) levels.add(draft.effort);
+    const available = effortOptions(engine, catalog, draft.model);
+    const levels = new Set(available ?? (engine === 'dsh' ? dshEfforts : engine === 'claude' ? claudeEfforts : []));
+    if (!available && draft.effort) levels.add(draft.effort);
     const defaultLevel = engine === 'opencode' && !draft.model
       ? t('选择模型后可用', 'Select a model first') : t('模型默认', 'Model default');
     effort.replaceChildren(new Option(defaultLevel, ''), ...Array.from(levels, id =>
       new Option(id === 'off' ? t('关闭', 'Off') : levelLabel(id), id)));
     effort.value = draft.effort;
-    effort.disabled = submitting || !levels.size;
+    effort.disabled = submitting || loading || !levels.size;
     model.disabled = cancel.disabled = submitting;
-    confirm.disabled = submitting || Boolean(access && !access.ready());
+    confirm.disabled = submitting || loading || Boolean(access && !access.ready());
     access?.busy(submitting);
     refresh.disabled = submitting || loading;
   }
@@ -168,8 +185,7 @@ export function showExecutionChoice(host, request, job, valid, finish) {
         ...(draft.engine === 'claude' && draft.model && { claudeModel: draft.model }), ...(force && { refresh: true }) });
       if (current !== revision || !valid()) return;
       catalog = result;
-      const missing = draft.model && !catalog.models?.includes(draft.model);
-      message(missing ? t('当前模型未在列表中，已保留原选择。', 'The selected model is not listed. Your choice was kept.') : '', 'warning');
+      reconcileEffort();
     } catch {
       if (current !== revision || !valid()) return;
       message(t('模型列表暂时不可用。可刷新或按当前选择执行。', 'Models are unavailable. Refresh or run with the current selection.'), 'warning');
@@ -182,6 +198,7 @@ export function showExecutionChoice(host, request, job, valid, finish) {
     if (submitting || !valid()) return;
     const edited = Boolean(draft);
     draft = { ...setting };
+    preferredEffort = draft.effort || '';
     void access?.checkEngine(draft.engine);
     if (edited) rememberDraft();
     catalog = undefined;
@@ -190,13 +207,21 @@ export function showExecutionChoice(host, request, job, valid, finish) {
   model.addEventListener('change', () => {
     if (submitting) return;
     draft = { engine: draft.engine, model: model.value, effort: '' };
+    if (draft.engine === 'claude') {
+      // Claude reports only the currently selected model's effort options.
+      catalog = { ...catalog, efforts: undefined };
+      void load();
+    } else {
+      reconcileEffort();
+      draw();
+    }
     rememberDraft();
-    if (draft.engine === 'claude') void load();
-    else draw();
   });
   effort.addEventListener('change', () => {
-    if (submitting) return;
-    draft.effort = effort.value;
+    if (effort.disabled) return;
+    preferredEffort = draft.effort = effort.value;
+    reconcileEffort();
+    draw();
     rememberDraft();
   });
 

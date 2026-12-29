@@ -1,6 +1,6 @@
 # Agent Bridge 安装与使用
 
-当前版本 **5.8.0**。
+当前版本 **5.8.1**。
 
 Agent Bridge 是 Google Antigravity 的第三方插件。Antigravity 负责只读分析、项目规划、设计决策和结果审查。OpenCode、DeepSeek Harness 或 Claude Code 按全局、项目或会话设置执行修改、构建、测试和文件交付。
 
@@ -53,7 +53,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 **从 v5.3.0 或更早版本升级时，请手动安装一次。** GitHub 仓库已改名，旧版更新程序只接受原仓库地址。v5.3.1 起可从新地址联网更新。
 
-首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.8.0.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.8.0**。原有配置和任务记录继续使用。
+首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.8.1.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.8.1**。原有配置和任务记录继续使用。
 
 ### 联网更新
 
@@ -186,7 +186,7 @@ Harness 从 ACP 配置读取模型与团队设置。如果以前将供应商写�
 在 **设置 → 全局默认** 将执行引擎选为 **DeepSeek Harness**。以下三项自动保存，对新任务生效。
 
 - **执行模型** 可选「跟随 Harness」或指定一个模型。每项显示模型名称、供应商和完整 ID，例如 `magpie/auto/deepseek-v4.1-flash`。使用模型旁的刷新按钮更新目录。列表来自本机 ACP 配置及可确认的官方模型目录，支持 Magpie 等使用 pi-ai 适配器的供应商。部分需要登录或联网才能发现的模型无法直接列出。选择「跟随 Harness」可沿用启动时的默认模型。
-- **推理等级** 可选「跟随 Harness」、关闭（Off）、低（Low）、高（High）、最大（Max）。Off 关闭推理，仍可执行任务。不同供应商和模型支持的档位可能不同。[DeepSeek 模型适配器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.md)
+- **推理等级** 可跟随 Harness 或选择当前模型提供的档位。以本机模型配置为准。若模型仅提供 Off、Low、High、XHigh，旧配置中的 Max 会在执行确认卡上推荐为 XHigh。确认后只用于本次执行。支持 Max 的模型仍可用 Max。Off 关闭推理，仍可执行任务。[DeepSeek 模型适配器](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/llm/llm-deepseek/README.md)
 - **智能体团队协作** 只有一个开关。开启后，DeepSeek Harness 自行决定是否分工、参与人数和职责。主智能体可以独立完成任务。关闭后，Agent Bridge 会拦截子智能体委派。未设置过开关时沿用 Harness 后台配置。旧版的「自动」和「强制」均按开启处理。[团队协作说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/team/agent-team/README.md)
 
 只想为一个项目设置模型时，在 **项目配置** 中读取该项目，选择 DeepSeek Harness 和对应模型，点击「保存项目配置」。模型、推理等级和团队协作都能单独继承全局设置。项目开关默认继承全局。单独修改后，可点击「继承全局」恢复。
@@ -375,6 +375,7 @@ agy plugin validate . --strict
 
 ## 版本记录
 
+- **5.8.1** 三个执行器按模型核对推理等级。Harness 可识别 XHigh。执行前会提示不兼容的选择，启动时再次核对。
 - **5.8.0** 拆分设置、会话列表、预设、任务历史和执行卡片。切换视图时独立管理刷新和请求，保留原有布局、操作方式和权限设置。
 - **5.7.0** 服务端将配置管理和任务管理从 MCP 工具注册代码中拆出。权限策略、配置格式和操作方式保持不变，升级后无需重新配置。
 - **5.6.1** 智能授权将本次任务授权与项目规则分开。临时脚本的重复运行和覆盖可分别授权，任务结束后失效。

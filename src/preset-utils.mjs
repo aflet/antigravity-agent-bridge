@@ -1,4 +1,5 @@
 import { outputTokenKey } from './engines.mjs';
+import { effortOptions, recommendEffort } from './effort-options.mjs';
 
 function unavailableModel(model) {
   return {
@@ -9,13 +10,13 @@ function unavailableModel(model) {
   };
 }
 
-function unavailableEffort(model, effort) {
+function unavailableEffort(model, effort, recommended) {
   return {
     available: false,
     missingModel: model,
     missingEffort: effort,
-    warning: '预设引用的模型 ' + model + ' 未列出推理等级 ' + effort + '。',
-    warningEn: 'The preset model ' + model + ' does not list the effort level ' + effort + '.',
+    warning: '预设引用的模型 ' + model + ' 未列出推理等级 ' + effort + '。建议选择 ' + (recommended || '模型默认') + '。',
+    warningEn: 'The preset model ' + model + ' does not list the effort level ' + effort + '. Try ' + (recommended || 'the model default') + '.',
   };
 }
 
@@ -69,36 +70,15 @@ export function checkPresetAvailability(preset = {}, catalog) {
   const models = Array.isArray(catalog?.models) ? catalog.models.filter((item) => typeof item === 'string') : [];
   if (!models.length) return { available: true };
   const engine = preset.engine;
-  if (engine === 'opencode') {
-    const selection = typeof preset.model === 'string' ? preset.model.trim() : '';
-    if (!selection) return { available: true };
-    const [base, variant] = selection.split('#');
-    if (!models.includes(base)) return unavailableModel(selection);
-    if (variant) {
-      const variants = catalog?.variants && typeof catalog.variants === 'object' ? catalog.variants[base] : undefined;
-      if (Array.isArray(variants) && !variants.includes(variant)) return unavailableEffort(selection, variant);
-    }
-    return { available: true };
-  }
-  if (engine === 'dsh') {
-    const model = typeof preset.dshModel === 'string' ? preset.dshModel.trim() : '';
-    if (!model) return { available: true };
-    if (!models.includes(model)) return unavailableModel(model);
-    const effort = preset.dshEffort && preset.dshEffort !== 'default' ? preset.dshEffort : '';
-    if (effort && Array.isArray(catalog?.efforts) && !catalog.efforts.includes(effort)) {
-      return unavailableEffort(model, effort);
-    }
-    return { available: true };
-  }
-  if (engine === 'claude') {
-    const model = typeof preset.claudeModel === 'string' ? preset.claudeModel.trim() : '';
-    if (!model) return { available: true };
-    if (!models.includes(model)) return unavailableModel(model);
-    const effort = preset.claudeEffort && preset.claudeEffort !== 'default' ? preset.claudeEffort : '';
-    if (effort && Array.isArray(catalog?.efforts) && !catalog.efforts.includes(effort)) {
-      return unavailableEffort(model, effort);
-    }
-    return { available: true };
+  if (!['opencode', 'dsh', 'claude'].includes(engine)) return { available: true };
+  const raw = engine === 'opencode' ? preset.model : preset[engine + 'Model'];
+  const selection = typeof raw === 'string' ? raw.trim() : '';
+  const [model, effort] = engine === 'opencode' ? selection.split('#') : [selection, preset[engine + 'Effort']];
+  if (model && !models.includes(model)) return unavailableModel(selection);
+  const available = effortOptions(engine, catalog, model);
+  const recommended = recommendEffort(available, effort);
+  if (recommended !== effort) {
+    return unavailableEffort(selection || catalog.defaultModel || catalog.currentModel || engine, effort, recommended);
   }
   return { available: true };
 }

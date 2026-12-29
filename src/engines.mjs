@@ -13,6 +13,9 @@ export function engineName(engine) {
 export const isClaudeModel = value => typeof value === 'string' && value.length <= 256 &&
   /^[a-z0-9][a-z0-9._+@:/-]*(?:\[1m\])?$/i.test(value);
 export const claudeEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Harness pi-ai's supported IDs in escalation order. Each model can expose
+// a different subset. The provider's wire values are not selectable IDs.
+export const dshEfforts = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 const isSet = value => value !== null && value !== undefined;
 
@@ -45,7 +48,7 @@ export function harnessOptions(settings, defaults = {}) {
 }
 
 export function describeHarness({ dshModel, dshEffort, dshTeam }) {
-  const effort = { off: 'Off', low: 'Low', high: 'High', max: 'Max' }[dshEffort];
+  const effort = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }[dshEffort];
   return [dshModel || 'Harness 默认模型', effort && '推理 ' + effort,
     dshTeam != null && (dshTeam ? '团队开启' : '团队关闭')].filter(Boolean).join(' · ');
 }

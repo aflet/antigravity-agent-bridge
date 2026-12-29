@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { readJson, writeJson } from './jobs.mjs';
-import { claudeEfforts, engineIds, isClaudeModel } from './engines.mjs';
+import { claudeEfforts, dshEfforts, engineIds, isClaudeModel } from './engines.mjs';
 import { isDshModel } from './dsh-models.mjs';
 import { checkPresetAvailability, presetToConversationOverrides, presetToGlobalChanges } from './preset-utils.mjs';
 
@@ -11,7 +11,7 @@ export { checkPresetAvailability, presetToConversationOverrides, presetToGlobalC
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const opencodeModel = /^[\p{L}\p{M}\p{N}._+@:-]+\/[\p{L}\p{M}\p{N}._+@:/-]+(?:#[\p{L}\p{M}\p{N}._+@:-]+)?$/u;
-const dshEfforts = ['default', 'off', 'low', 'high', 'max'];
+const dshEffortIds = ['default', ...dshEfforts];
 const claudeEffortIds = ['default', ...claudeEfforts];
 
 function parseEngine(value, schemas) {
@@ -81,7 +81,7 @@ function buildPreset(input, existing, schemas) {
     const effort = input.dshEffort !== undefined ? input.dshEffort
       : existing?.engine === 'dsh' ? existing.dshEffort : 'default';
     const dshEffort = effort === null || effort === undefined || effort === '' ? 'default' : effort;
-    if (!dshEfforts.includes(dshEffort)) throw new Error('无效的 Harness 推理等级。');
+    if (!dshEffortIds.includes(dshEffort)) throw new Error('无效的 Harness 推理等级。');
     preset.dshEffort = dshEffort;
     const team = input.dshTeam !== undefined ? input.dshTeam
       : existing?.engine === 'dsh' ? existing.dshTeam : null;

@@ -97,7 +97,7 @@ test('Harness 模型列表仅读取本地配置，按选定路由检查凭据，
   assert.deepEqual(catalog, {
     models: [opts.dshModel, 'magpie/auto/pro', 'deepseek-official/default'],
     names: { [opts.dshModel]: 'Flash', 'magpie/auto/pro': 'Pro' },
-    defaultModel: 'deepseek-official/default',
+    defaultModel: 'deepseek-official/default', currentModel: 'deepseek-official/default',
   });
   const missing = await probeDshCredential(opts);
   assert.equal(missing.status, 'error');
@@ -115,7 +115,7 @@ test('Harness 模型列表仅读取本地配置，按选定路由检查凭据，
 });
 
 test('显式 Harness 模型仅写入任务 patch，保留多段模型 ID、推理等级和团队选项，预检共用一次读取', async (t) => {
-  for (const dshEffort of [undefined, 'max']) {
+  for (const dshEffort of [undefined, 'max', 'xhigh']) {
     const opts = withModels(t);
     const { env } = opts;
     env.PRIVATE_ROUTE_KEY = 'PRIVATE_present';

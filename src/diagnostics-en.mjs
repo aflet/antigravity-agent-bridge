@@ -115,7 +115,7 @@ function executable(item, report) {
       : message.includes('超时') ? 'claude --version timed out.' : 'Could not read claude --version. Check the installation and PATH.',
     'Run where.exe claude and claude --version in a new terminal. Use 2.1.327 or later and check sign-in with claude auth status.' + restart];
   }
-  const version = /^版本 ([\w.+-]+)(?:。配置为 (Harness 默认模型|\S+)(?: · 推理 (Off|Low|High|Max))?(?: · 团队(开启|关闭))?。未验证模型连接。)?$/.exec(message);
+  const version = /^版本 ([\w.+-]+)(?:。配置为 (Harness 默认模型|\S+)(?: · 推理 (Off|Minimal|Low|Medium|High|XHigh|Max))?(?: · 团队(开启|关闭))?。未验证模型连接。)?$/.exec(message);
   if (version) {
     const result = ['Version ' + version[1]];
     if (version[2]) {

@@ -7,9 +7,12 @@ const readline = require('node:readline');
 module.exports = function serve({ sessionId = 'session-local-test', setup, prompt, onCancel, choices }) {
   const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
   const controls = { mode: 'default', model: 'default', effort: 'default', reasoning_effort: 'high' };
-  const configOptions = () => Object.entries(controls).map(([id, currentValue]) => ({
-    id, name: id, type: 'select', currentValue, options: choices?.(id, controls) ?? [{ value: currentValue, name: currentValue }],
-  }));
+  const configOptions = () => Object.entries(controls).map(([id, currentValue]) => {
+    const values = id === 'reasoning_effort' ? ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+      : id === 'effort' ? ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'custom'] : [currentValue];
+    return { id, name: id, type: 'select', currentValue,
+      options: choices?.(id, controls) ?? values.map(value => ({ value, name: value })) };
+  });
   let pending;
   let created;
   let initialized = false;

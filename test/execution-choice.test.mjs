@@ -85,7 +85,7 @@ test('同一项目两窗口复用请求号时分开确认，取消、无效选�
   assert.equal(status.structuredContent.ticket, two.ticket);
   const confirm = { ...one.binding, action: 'confirm', selection: one.choice.defaults.opencode };
   assert.ok((await a.rawCall('execution_choice', { ...confirm, ticket: two.ticket })).isError);
-  assert.ok((await a.rawCall('execution_choice', { ...confirm, selection: { engine: 'dsh', model: '', effort: 'xhigh' } })).isError);
+  assert.ok((await a.rawCall('execution_choice', { ...confirm, selection: { engine: 'dsh', model: '', effort: 'ultra' } })).isError);
   const waiting = a.rawCall('await_result', { ticket: one.ticket });
   await a.rawCall('execution_choice', { ...one.binding, action: 'cancel' });
   assert.equal((await waiting).structuredContent.status, 'stopped');
