@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { lstat, opendir, readFile, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -138,4 +138,75 @@ export function logMaintenance(dataRoot, jobsRoot) {
     setInterval(check, day).unref();
   }
   return { configure, schedule };
+}
+
+export function createRecentConversationJobs(jobsRoot) {
+  const recentJobsDirCache = new Map();
+  const recentJobScanLimit = 100;
+  let recentJobsRootMtime;
+  let recentJobsDirNames;
+
+  function readRecentJobRecord(ticket) {
+    try {
+      const task = readJson(path.join(jobsRoot, ticket, 'task.json'));
+      if (typeof task.conversationId !== 'string') return null;
+      let updatedAt = Number.isFinite(task.createdAt) ? task.createdAt : 0;
+      try {
+        const state = readJson(path.join(jobsRoot, ticket, 'result.json'));
+        if (Number.isFinite(state.finishedAt)) updatedAt = Math.max(updatedAt, state.finishedAt);
+      } catch { /* Keep the task creation time when no result exists. */ }
+      return { conversationId: task.conversationId, workspace: task.workspace, plan: task.plan,
+        createdAt: task.createdAt, updatedAt };
+    } catch { return null; }
+  }
+
+  async function recentConversationJobs() {
+    const records = [];
+    if (!existsSync(jobsRoot)) {
+      recentJobsDirCache.clear();
+      recentJobsRootMtime = undefined;
+      recentJobsDirNames = undefined;
+      return records;
+    }
+    let rootMtime;
+    try { rootMtime = statSync(jobsRoot).mtimeMs; } catch { return records; }
+    if (recentJobsRootMtime !== rootMtime || !recentJobsDirNames) {
+      try {
+        recentJobsDirNames = readdirSync(jobsRoot, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && ticketSchema.safeParse(entry.name).success)
+          .map((entry) => entry.name);
+        recentJobsRootMtime = rootMtime;
+      } catch {
+        recentJobsDirNames = [];
+      }
+    }
+    const present = new Set(recentJobsDirNames);
+    for (const ticket of recentJobsDirCache.keys()) {
+      if (!present.has(ticket)) recentJobsDirCache.delete(ticket);
+    }
+    const directories = [];
+    for (const ticket of recentJobsDirNames) {
+      try {
+        directories.push({ ticket, mtime: statSync(path.join(jobsRoot, ticket)).mtimeMs });
+      } catch { /* A removed directory is ignored. */ }
+    }
+    directories.sort((a, b) => b.mtime - a.mtime);
+    let scanned = 0;
+    for (const { ticket, mtime } of directories) {
+      const cached = recentJobsDirCache.get(ticket);
+      if (cached && cached.mtime === mtime) {
+        if (cached.record) records.push(cached.record);
+        continue;
+      }
+      if (scanned >= recentJobScanLimit) continue;
+      scanned++;
+      const record = readRecentJobRecord(ticket);
+      recentJobsDirCache.set(ticket, { mtime, record });
+      if (record) records.push(record);
+    }
+    records.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+    return records.slice(0, 100);
+  }
+
+  return recentConversationJobs;
 }
