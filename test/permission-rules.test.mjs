@@ -40,7 +40,7 @@ function session(s, engine, permissionMode = 'smart', workspace = s.workspace) {
   const job = { workspace, engine, permissionMode, directory, stopRequest: path.join(directory, 'stop.request') };
   const controller = permissionController(job, { lifetime: 30_000 });
   const options = ['reject_once', 'allow_always', 'allow_once'].map(kind => ({ kind, optionId: kind }));
-  const invoke = async (toolCall, decision) => {
+  const invoke = async (toolCall, decision, inspect) => {
     const result = controller.request({ toolCall, options }, new AbortController().signal);
     for (let i = 0; i < 1500 && !pendingPermission(directory); i++) {
       if (await Promise.race([result.then(() => true), delay(10, false)])) break;
@@ -48,7 +48,9 @@ function session(s, engine, permissionMode = 'smart', workspace = s.workspace) {
     const pending = pendingPermission(directory);
     if (decision) {
       assert.ok(pending, 'expected a permission prompt');
-      if (['always', 'block', 'task'].includes(decision)) assert.ok(pending.rule);
+      inspect?.(pending);
+      if (decision === 'task') assert.ok(pending.reusable);
+      if (['always', 'block'].includes(decision)) assert.ok(pending.rule);
       else if (!pending.rule) assert.throws(() => decidePermission(job, { token: pending.token, decision: 'always' }));
       decidePermission(job, { token: pending.token, decision });
     } else assert.equal(pending, undefined);
@@ -334,6 +336,130 @@ test('目录探测逐条核对两个路径、变量、管道和工具，越界�
     command + ' > listing.txt', command + '\nGet-Content file',
   ]) assert.equal(await commandPolicy(shell(unsafe), job, unsafe), undefined, unsafe);
   assert.equal(await commandPolicy({ kind: 'execute', name: 'bash', rawInput: { command } }, job, command), undefined);
+});
+
+function scriptSession(s, engine, mode) {
+  const { job, invoke } = session(s, engine, mode);
+  job.ticket = path.basename(job.directory);
+  job.scratch = path.join(job.directory, 'temp');
+  job.scratchOwner = path.join(job.directory, 'temp-owner.json');
+  const file = path.join(createScratch(job), '生成 99.py');
+  const shell = shellFor(engine, job.workspace);
+  const command = 'python -X utf8 "' + file + '"';
+  const write = content => engine === 'claude'
+    ? { kind: 'edit', title: file, _meta: { claudeCode: { toolName: 'Write' } }, rawInput: { file_path: file, content } }
+    : engine === 'dsh' ? { kind: 'other', title: 'write_file', rawInput: { path: file, content } }
+    : { kind: 'edit', name: 'write', rawInput: { filePath: file, content }, locations: [{ path: file }] };
+  return { job, invoke, file, shell, command, write };
+}
+
+for (const engine of ['opencode', 'dsh', 'claude']) {
+  test(engine + ' 本次任务允许独立于项目，重复运行只认同一脚本版本，覆盖与运行分开', windows, async t => {
+    const s = scenario(t);
+    const { job, file, invoke, shell, command, write } = scriptSession(s, engine);
+    const check = scope => pending => {
+      assert.equal(pending.reusable, true);
+      assert.equal(pending.taskScope, scope);
+      assert.equal(pending.scriptPath, file);
+      assert.equal(pending.rule, undefined);
+      for (const decision of ['always', 'block']) {
+        assert.throws(() => decidePermission(job, { token: pending.token, decision }));
+      }
+    };
+    assert.equal(await invoke(write('print(1)')), 'allow_once');
+    fs.writeFileSync(file, 'print(1)');
+    assert.equal(await invoke(shell(command), 'once', check('script')), 'allow_once');
+    assert.equal(await invoke(shell(command), 'task', check('script')), 'allow_once');
+    assert.equal(await invoke(shell(command)), 'allow_once');
+    if (engine === 'dsh') {
+      const timed = shell(command);
+      Object.assign(timed.rawInput, { description: 'Run PDF script', timeoutMs: 120000 });
+      assert.equal(await invoke(timed), 'allow_once');
+      timed.rawInput.timeout = 60;
+      assert.equal(await invoke(timed, 'deny', p => assert.equal(p.reusable, false)), 'reject_once');
+    }
+    assert.equal(await invoke(shell(command.replace('python', 'py')), 'deny', check('script')), 'reject_once');
+    assert.equal(await invoke(write('print(2)'), 'task', check('overwrite')), 'allow_once');
+    fs.writeFileSync(file, 'print(2)');
+    assert.equal(await invoke(write('print(3)')), 'allow_once');
+    assert.equal(await invoke(shell(command), 'task', check('script')), 'allow_once');
+    fs.writeFileSync(file, 'print(3)');
+    assert.equal(await invoke(shell(command), 'task', check('script')), 'allow_once');
+    const saved = file + '.old';
+    fs.renameSync(file, saved);
+    fs.copyFileSync(saved, file);
+    assert.equal(await invoke(shell(command), 'deny', check('script')), 'reject_once');
+    assert.equal(await invoke(write('print(4)'), 'deny'), 'reject_once');
+    const next = scriptSession(s, engine);
+    assert.equal(await next.invoke(shell(command), 'deny', p => assert.equal(p.reusable, false)), 'reject_once');
+    assert.deepEqual(listRules(s.data), []);
+  });
+}
+
+test('PowerShell 退出码回显属于完整命令，按原样复用且不接受其他附加操作', windows, async t => {
+  const s = scenario(t);
+  const { file, invoke, shell, command } = scriptSession(s, 'claude');
+  fs.writeFileSync(file, 'print(1)');
+  const report = '; "EXIT=$LASTEXITCODE"';
+  const alternate = '; Write-Output ("EXIT_CODE=" + $LASTEXITCODE)';
+  assert.equal(await invoke(shell(command + report), 'task'), 'allow_once');
+  assert.equal(await invoke(shell(command + report)), 'allow_once');
+  assert.equal(await invoke(shell(command + alternate), 'task'), 'allow_once');
+  assert.equal(await invoke(shell(command + '; exit $LASTEXITCODE'), 'task'), 'allow_once');
+  assert.equal(await invoke(shell(command), 'deny'), 'reject_once');
+  for (const suffix of [report + '; Get-Date', report + ' > status.txt', '; "EXIT=$env:TEMP"', '; "$(Get-Date)"']) {
+    assert.equal(await invoke(shell(command + suffix), 'deny', p => assert.equal(p.reusable, false)), 'reject_once');
+  }
+  const bash = { kind: 'execute', name: 'bash', rawInput: { command: command + report } };
+  assert.equal(await invoke(bash, 'deny', p => assert.equal(p.reusable, false)), 'reject_once');
+});
+
+test('PowerShell 可使用 PATH 中的 Python 绝对路径，其他同名程序不复用', windows, async t => {
+  const s = scenario(t);
+  const { file, invoke, shell } = scriptSession(s, 'claude');
+  fs.writeFileSync(file, 'print(1)');
+  const dir = path.join(s.workspace, 'Python 3');
+  fs.mkdirSync(dir);
+  const exe = path.join(dir, 'python.exe');
+  fs.writeFileSync(exe, '');
+  const command = "& '" + exe + "' -X utf8 '" + file + "'; \"EXIT=$LASTEXITCODE\"";
+  const previous = process.env.PATH;
+  try {
+    process.env.PATH = dir;
+    assert.equal(await invoke(shell(command), 'task'), 'allow_once');
+    assert.equal(await invoke(shell(command)), 'allow_once');
+    process.env.PATH = s.workspace;
+    assert.equal(await invoke(shell(command), 'deny', p => assert.equal(p.reusable, false)), 'reject_once');
+  } finally { process.env.PATH = previous; }
+});
+
+test('等待确认期间临时脚本变化使旧许可失效，手动模式、混合命令和多链接文件不提供任务复用', windows, async t => {
+  const s = scenario(t);
+  const { job, invoke, file, shell, command } = scriptSession(s, 'claude');
+  fs.writeFileSync(file, 'print(1)');
+  assert.equal(await invoke(shell(command), 'task', () => fs.writeFileSync(file, 'print(2)')), 'reject_once');
+  assert.equal(await invoke(shell(command), 'task'), 'allow_once');
+  const once = p => {
+    assert.equal(p.reusable, false);
+    assert.equal(p.rule, undefined);
+    assert.equal(p.taskScope, undefined);
+    assert.throws(() => decidePermission(job, { token: p.token, decision: 'task' }));
+  };
+  for (const variant of [command + ' --extra', command + '; Get-Date', command + ' | Out-String',
+    'python -c "print(1)"', command.replace(file, path.join(s.workspace, 'build.py'))]) {
+    assert.equal(await invoke(shell(variant), 'deny', once), 'reject_once');
+  }
+  const expanded = shell(command);
+  expanded.rawInput.sandbox_permissions = 'require_escalated';
+  assert.equal(await invoke(expanded, 'deny', once), 'reject_once');
+  fs.linkSync(file, path.join(job.scratch, 'alternate.py'));
+  assert.equal(await invoke(shell(command), 'deny', once), 'reject_once');
+  const ask = scriptSession(s, 'claude', 'ask');
+  fs.writeFileSync(ask.file, 'print(1)');
+  assert.equal(await ask.invoke(ask.shell(ask.command), 'deny', p => assert.equal(p.reusable, false)), 'reject_once');
+  const strict = scriptSession(s, 'dsh', 'strict');
+  fs.writeFileSync(strict.file, 'print(1)');
+  assert.equal(await strict.invoke(strict.shell(strict.command)), 'reject_once');
 });
 
 test('智能模式仅自动新建任务自己的临时脚本及已确认交付文件，不授权运行、覆盖或跨任务访问', windows, async t => {

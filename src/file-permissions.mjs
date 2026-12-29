@@ -1,4 +1,5 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { ownsScratch } from './jobs.mjs';
 import { localPath, samePath, sensitivePath as sensitive, within } from './working-paths.mjs';
@@ -76,8 +77,49 @@ function editScratchScript(call, job, scripts) {
   } catch { return false; }
 }
 
-// Only edits of scripts created through this job's own controller qualify.
-export function taskWrites(job) {
+// Bind a grant to one regular file in the original task folder. A file
+// replaced in-place must not inherit an earlier grant for the same name.
+function scriptVersion(job, file) {
+  if (!scratchFile(job, file)) return;
+  const actual = realpathSync.native(file);
+  if (!scratchFile(job, actual) || path.basename(actual) !== path.basename(file)) return;
+  const stat = () => lstatSync(file, { bigint: true });
+  const version = s => [s.dev, s.ino, s.birthtimeNs, s.size, s.mtimeNs, s.ctimeNs, s.nlink].join(':');
+  const before = stat();
+  if (!before.isFile() || !before.ino || before.nlink !== 1n || before.size > 2_097_152n) return;
+  const fd = openSync(file, 'r');
+  try {
+    const stamp = version(before);
+    if (version(fstatSync(fd, { bigint: true })) !== stamp) return;
+    const data = Buffer.alloc(Number(before.size));
+    if (readSync(fd, data, 0, data.length, 0) !== data.length || version(stat()) !== stamp ||
+        realpathSync.native(file) !== actual || !ownsScratch(job)) return;
+    const id = [actual, before.dev, before.ino, before.birthtimeNs].join(':');
+    return { actual, id, stamp, digest: createHash('sha256').update(data).digest('hex') };
+  } finally { closeSync(fd); }
+}
+
+function taskScript(job, scripts, call, command) {
+  const run = command?.scriptPath;
+  if (!run && (!call.singleWrite || !scripts.size)) return;
+  const file = run || call.filePath;
+  try {
+    if (!run && (call.locations?.some(loc => !localPath(loc.path) || !samePath(loc.path, file)) ||
+        call.content?.some(block => block.type === 'diff' && (!localPath(block.path) || !samePath(block.path, file))))) return;
+    const snapshot = scriptVersion(job, file);
+    if (!snapshot || (!run && !scripts.has(snapshot.actual))) return;
+    const taskScope = run ? 'script' : 'overwrite';
+    // Writes may change this file, but must never grant permission to run it.
+    const identity = JSON.stringify([taskScope, job.engine, call.tool, job.workspace, snapshot.id,
+      ...(run ? [call.input.command, snapshot.stamp, snapshot.digest] : [])]);
+    return { taskScope, scriptPath: file, identity, stamp: snapshot.stamp, digest: snapshot.digest };
+  } catch { /* Unverifiable files can only receive a single explicit answer. */ }
+}
+
+export function taskFiles(job) {
   const scripts = new Set();
-  return call => newTaskFile(call, job, scripts) || editScratchScript(call, job, scripts);
+  return {
+    canWrite: call => newTaskFile(call, job, scripts) || editScratchScript(call, job, scripts),
+    script: (call, command) => taskScript(job, scripts, call, command),
+  };
 }

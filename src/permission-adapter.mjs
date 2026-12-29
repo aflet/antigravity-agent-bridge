@@ -41,6 +41,10 @@ export function normalizePermissionCall(call, engine) {
   const tool = lower(name ?? call.title);
   const powerShell = tool === 'powershell' || tool === 'pwsh' ||
     (process.platform === 'win32' && engine === 'opencode' && tool === 'shell');
+  // Harness uses a millisecond timeout field on PowerShell calls. Keep
+  // the original input intact for guard checks and reject conflicting keys.
+  const harnessTimeout = engine === 'dsh' && powerShell && !Object.hasOwn(input ?? {}, 'timeout') &&
+    Number.isSafeInteger(input?.timeoutMs) && input.timeoutMs > 0;
   const editor = call.title === 'str_replace_editor';
   const view = editor && input?.command === 'view';
   const filePaths = pathKeys.map(key => input?.[key]).filter(value => value !== undefined);
@@ -54,5 +58,5 @@ export function normalizePermissionCall(call, engine) {
   const singleWrite = kind === 'edit' && singleFile && ['write', 'write_file'].includes(tool) &&
     typeof input.content === 'string' && onlyKeys(input, writeKeys);
   const edit = kind === 'edit' && singleFile && tool === 'edit' ? structuredEdit(input) : undefined;
-  return { ...call, kind, tool, namedTool, powerShell, input, filePath, filePaths, editor, view, singleRead, singleWrite, edit };
+  return { ...call, kind, tool, namedTool, powerShell, harnessTimeout, input, filePath, filePaths, editor, view, singleRead, singleWrite, edit };
 }

@@ -376,6 +376,7 @@ test('换目录带入目标配置，权限确认时展开原卡，答复后释�
   assert.match(textOf(view), /Get-Location/);
   assert.equal(ui.element('last').textContent, '等待权限确认');
   assert.equal(ui.element('last').className, 'agent-bridge-one');
+  assert.match(textOf(view), /此操作需要逐次确认/);
   assert.equal(findButton(view, '本次任务允许读取此文件'), undefined);
   const allow = control(view, '仅允许一次');
   await Promise.all([allow(), allow()]);
@@ -385,7 +386,45 @@ test('换目录带入目标配置，权限确认时展开原卡，答复后释�
   assert.equal(ui.element('last').className, '');
 });
 
-test('权限卡只为可复用的完整命令提供任务与项目选择，显式升级权限仅限本次', async () => {
+test('临时脚本权限卡区分运行和覆盖，仅展示任务级和单次选择', async () => {
+  const scriptPath = 'D:/jobs/job/temp/build.py';
+  for (const [engine, language, taskScope, scope] of [
+    ['opencode', 'zh-CN', 'script', /相同命令.*脚本或命令变更后需重新确认.*任务结束后授权失效/],
+    ['claude', 'zh-CN', 'overwrite', /重复覆盖此临时脚本.*不含运行权限.*任务结束后授权失效/],
+    ['dsh', 'en', 'script', /script stays unchanged.*expires when the task ends/],
+    ['opencode', 'en', 'overwrite', /overwrites.*Running it requires separate permission/],
+  ]) {
+    const permission = { token: 'task-token', workspace: 'D:/workspace', conversationId: 'window-a',
+      taskScope, scriptPath, reusable: true, expiresAt: Date.now() + 60000,
+      ...(taskScope === 'script' ? { kind: 'execute', paths: [], command: 'python -X utf8 "' + scriptPath + '"' }
+        : { kind: 'edit', paths: [scriptPath] }) };
+    const replies = [];
+    const ui = card((name, args) => {
+      if (name === 'opencode_job_status') return { ...running, ticket: 'job', engine, language,
+        ...(!replies.length && { permission }) };
+      assert.equal(name, 'opencode_permission');
+      replies.push(args);
+      return { handled: true };
+    }, { hostContext: { conversationId: 'window-a' } });
+    await ui.open();
+    const view = ui.element('execution-choice');
+    assert.match(textOf(view), scope);
+    assert.equal(textOf(view).split(scriptPath).length, 2);
+    assert.doesNotMatch(textOf(view), /总是|Always|逐次确认/);
+    assert.ok(findButton(view, language === 'en' ? 'Deny' : '拒绝'));
+    assert.ok(findButton(view, language === 'en' ? 'Allow once' : '仅允许一次'));
+    const grant = control(view, language === 'en' ? 'Allow for this task' : '本次任务允许');
+    await Promise.all([grant(), grant()]);
+    await flush();
+    assert.deepEqual(JSON.parse(JSON.stringify(replies)), [
+      { ticket: 'job', token: 'task-token', decision: 'task', conversationId: 'window-a' },
+    ]);
+    assert.equal(view.hidden, true);
+    await ui.teardown();
+  }
+});
+
+test('权限卡为可复用的完整命令提供任务与项目选择，显式升级权限仅限本次', async () => {
   for (const [label, decision] of [['总是允许', 'always'], ['总是拒绝', 'block'], ['本次任务允许', 'task'], ['拒绝', 'deny']]) {
     const reusable = decision !== 'deny';
     const command = 'git status --short';
@@ -406,6 +445,7 @@ test('权限卡只为可复用的完整命令提供任务与项目选择，显�
     if (reusable) assert.match(textOf(view), /本项目中此执行器的这条完整命令/);
     else {
       assert.match(textOf(view), /danger-full-access/);
+      assert.match(textOf(view), /更改沙箱权限需要逐次确认/);
       assert.equal(findButton(view, '总是允许'), undefined);
       assert.equal(findButton(view, '本次任务允许'), undefined);
     }

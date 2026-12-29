@@ -95,10 +95,10 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
 
     const token = randomUUID();
     const expiresAt = Date.now() + lifetime;
-    const reusable = Boolean(result.rule);
+    const { reusable, rule, taskScope, scriptPath } = result;
     const file = pendingFile(job.directory);
     const answer = decisionFile(job.directory, token);
-    writeWorkerJson(file, { ...info, token, expiresAt, reusable, ...(reusable && { rule: result.rule }), conversationId: job.conversationId });
+    writeWorkerJson(file, { ...info, token, expiresAt, reusable, rule, taskScope, scriptPath, conversationId: job.conversationId });
     try {
       while (active()) {
         if (Date.now() >= expiresAt) return deny('等待权限确认超时，已拒绝本次操作');

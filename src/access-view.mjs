@@ -306,11 +306,14 @@ export function runAccess(choice, binding, request, valid, change, draw, decline
 export function showPermission(host, request, job, finish) {
   const { ticket, permission: info } = job;
   const { token, conversationId } = info;
+  const taskScope = info.reusable && !info.rule ? info.taskScope : undefined;
   const root = node('section', 'run-permission');
   root.setAttribute('role', 'alert');
   const names = { read: t('读取', 'Read'), search: t('搜索', 'Search'), edit: t('修改', 'Edit'),
     delete: t('删除', 'Delete'), move: t('移动', 'Move'), execute: t('执行命令', 'Run command'), fetch: t('联网', 'Network') };
-  const kind = Object.hasOwn(names, info.kind) ? names[info.kind] : t('额外权限', 'Additional permission');
+  const kind = taskScope === 'script' ? t('运行临时脚本', 'Run temporary script')
+    : taskScope === 'overwrite' ? t('覆盖临时脚本', 'Overwrite temporary script')
+    : Object.hasOwn(names, info.kind) ? names[info.kind] : t('额外权限', 'Additional permission');
   root.append(node('strong', '', t('等待权限确认 · ', 'Permission required · ') + kind),
     node('div', 'muted', t('工作目录 · ', 'Working directory · ') + info.workspace));
   if (info.sandbox) root.append(node('strong', '', t('请求更改沙箱权限 · ', 'Requested sandbox access · ') + info.sandbox));
@@ -335,6 +338,19 @@ export function showPermission(host, request, job, finish) {
       : t('“总是”只记住本项目对此文件的读取决定。可在「授权管理」撤销。',
         'Always applies to reads of this file in this project. Revoke it in Permissions.')));
     if (info.rule.kind === 'read' && !info.paths.includes(info.rule.value)) root.append(node('code', '', info.rule.value));
+  } else if (taskScope === 'script' || taskScope === 'overwrite') {
+    if (info.scriptPath && !info.paths.includes(info.scriptPath) && !info.command?.includes(info.scriptPath)) {
+      root.append(node('code', '', info.scriptPath));
+    }
+    root.append(node('div', 'muted', taskScope === 'script'
+      ? t('本次任务内可用相同命令重复运行此脚本。脚本或命令变更后需重新确认，任务结束后授权失效。',
+        'Repeat this command only while the script stays unchanged. Changes require confirmation. Permission expires when the task ends.')
+      : t('本次任务内可重复覆盖此临时脚本，不含运行权限。任务结束后授权失效。',
+        'Allow repeated overwrites of this temporary script only. Running it requires separate permission. Access expires when the task ends.')));
+  } else if (!info.reusable) {
+    root.append(node('div', 'muted', info.sandbox
+      ? t('更改沙箱权限需要逐次确认。', 'Changes to sandbox permissions require confirmation each time.')
+      : t('此操作需要逐次确认，授权不会沿用。', 'This operation requires confirmation each time. Permission will not be saved.')));
   }
   const deadline = new Date(info.expiresAt).toLocaleTimeString();
   root.append(node('div', 'muted', t(deadline + ' 前未确认将拒绝此操作。', 'Automatically denied at ' + deadline + '.')));
