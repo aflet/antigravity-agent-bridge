@@ -10,28 +10,17 @@ import pkg from '../package.json' with { type: 'json' };
 import { readyFile } from '../skills/opencode-execute/guard/test-writes.mjs';
 import { permissionController } from './permissions.mjs';
 import { acpEvents } from './acp-events.mjs';
-import { claudeCatalog, claudeChoices, claudeLaunch, claudeIssue } from './claude.mjs';
-import { dshLaunch } from './dsh.mjs';
-import { dshIssue } from './dsh-errors.mjs';
 import { engineName } from './engines.mjs';
-import { openCodeLaunch } from './opencode.mjs';
+import { executorAdapters, TaskError } from './executor-adapters.mjs';
 
-const launch = { opencode: openCodeLaunch, dsh: dshLaunch, claude: claudeLaunch };
 const session = methods.agent.session;
 const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-class TaskError extends Error {}
 
 export function acpFailure(engine, error, stderr, phase) {
   if (error instanceof TaskError) return error.message;
   const name = engineName(engine);
-  if (engine === 'dsh') {
-    const issue = dshIssue(error?.data?.error) || dshIssue(error?.data) || dshIssue(error) || dshIssue(stderr);
-    if (issue) return name + ' · ' + issue;
-  }
-  if (engine === 'claude') {
-    const issue = claudeIssue([error?.message, error?.data?.message, stderr].join(' '));
-    if (issue) return issue;
-  }
+  const issue = executorAdapters[engine]?.issue?.(error, stderr);
+  if (issue) return issue;
   if (error?.code === -32800) return name + ' ACP ' + phase + '超时。';
   if (error?.code === -32000 || /authentication required/i.test(error?.message)) return name + ' 需要认证，请核对登录状态和供应商凭据。';
   return name + ' ACP ' + phase + '失败，请检查引擎版本、模型配置和登录状态。';
@@ -51,31 +40,7 @@ export async function configureSession(job, created, request, catalogOnly = fals
     options = result.configOptions;
     if (current() !== value) throw new TaskError(issue);
   }
-  if (job.engine === 'opencode') {
-    const [model, effort] = (job.model || '').split('#');
-    await set('mode', 'build');
-    await set('model', model);
-    await set('effort', effort);
-  } else if (job.engine === 'dsh') {
-    if (job.dshModel) {
-      const slash = job.dshModel.indexOf('/');
-      await set('model', JSON.stringify([job.dshModel.slice(0, slash), job.dshModel.slice(slash + 1)]));
-    }
-    await set('reasoning_effort', job.dshEffort);
-  } else {
-    // session/new can report a family alias even for an explicitly requested
-    // provider model. Confirm listed IDs before reading model-specific effort.
-    // Custom IDs outside the picker still use the native session/new option.
-    if (job.claudeModel && claudeChoices(options, 'model').some(o => o.value === job.claudeModel)) {
-      await set('model', job.claudeModel);
-    }
-    if (catalogOnly) return claudeCatalog(options);
-    if (job.claudeEffort && !claudeChoices(options, 'effort').some(o => o.value === job.claudeEffort)) {
-      throw new TaskError('Claude Code 当前模型未提供所选推理等级，请刷新模型列表后重新选择。未发送任务。');
-    }
-    await set('effort', job.claudeEffort);
-    await set('mode', job.permissionMode === 'ask' ? 'default' : 'acceptEdits');
-  }
+  return executorAdapters[job.engine].configure(job, { set, options: () => options, catalogOnly });
 }
 
 async function shutdown(child, closed) {
@@ -106,7 +71,7 @@ export async function listClaudeModels({ workspace = homedir(), claudeModel } = 
 
 export async function runAcp(job, { env, prompt, signal, onChild, onStage, observe, catalogOnly = false }) {
   signal.throwIfAborted();
-  const { file, args, options, meta } = await launch[job.engine]({
+  const { file, args, options, meta } = await executorAdapters[job.engine].launch({
     ...job, env, signal, catalogOnly, stopRequested: () => signal.aborted,
   });
   signal.throwIfAborted();

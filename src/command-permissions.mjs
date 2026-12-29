@@ -39,21 +39,17 @@ export async function commandPolicy(call, job, command) {
     (localPath(dir) && localPath(job.workspace) && !dir.split(/[\\/]/).includes('..') && samePath(dir, job.workspace));
   if (call.kind !== 'execute' || !command ||
       call.locations?.some(loc => !here(loc.path))) return;
-  const input = call.rawInput;
+  const { input, tool, powerShell } = call;
   if (!input || typeof input !== 'object' || input.command !== command ||
       Object.keys(input).some(key => !['command', 'description', 'reason', 'timeout', 'cwd', 'workdir'].includes(key))) return;
   for (const dir of [input.cwd, input.workdir]) {
     if (dir !== undefined && !here(dir)) return;
   }
-  const name = call._meta?.claudeCode?.toolName ?? call.name ?? call.title;
-  const tool = typeof name === 'string' && name.toLowerCase();
   if (!['powershell', 'pwsh', 'shell', 'bash'].includes(tool)) return;
   if (repeatable.test(command)) return { kind: 'execute', value: command, engine: job.engine, tool };
   if (job.permissionMode && job.permissionMode !== 'smart') return;
-  const powershell = tool === 'powershell' || tool === 'pwsh' ||
-    (process.platform === 'win32' && job.engine === 'opencode' && tool === 'shell');
   if (command.length > 4096) return;
-  if (powershell) {
+  if (powerShell) {
     const scratch = job.scratch && ownsScratch(job) ? job.scratch : undefined;
     if (await powershellProbe(command, job.workspace, scratch) && (!scratch || ownsScratch(job))) return { automatic: true };
   }

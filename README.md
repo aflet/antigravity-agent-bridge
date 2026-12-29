@@ -135,6 +135,8 @@ Agent Bridge was previously called OpenCode Executor. The plugin ID, MCP tools, 
 
 ## Local data and permissions
 
+Agent Bridge translates permission requests from OpenCode, DeepSeek Harness and Claude Code into a common format before applying your rules. Each engine decides which operations to send for approval. For example, creating a temporary script and running it are separate operations, so you may still see a prompt when the script runs.
+
 - All engines can edit files and run commands under your account. Review the plan and only enable project commands you trust. Harness retains its native workspace write policy. Execution and review use your configured model providers and may incur charges.
 - Before each run, review the working folder, checked inputs and delivery paths. Confirming the run grants the displayed read access, including paths you added manually. The plugin checks declared inputs and the output folder locally. Busy folders and concurrency limits can cause a queue.
 - In **Global defaults** choose **Smart**, **Strict** or **Ask each time**. Smart accepts routine single-file reads in scope, a limited set of tool location queries such as `Get-Command python`, and operations covered by saved allow rules. Smart also recognizes structured requests to create a new, confirmed delivery file in the workspace or a supported temporary file in the current task’s verified scratch folder. This grants no permission to overwrite a file, execute a script or expand the sandbox. Strict declines extra requests. Ask each time prompts for supported requests. Project blocks still apply.

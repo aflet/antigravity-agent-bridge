@@ -8,8 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { scenario } from './helpers.mjs';
 import { createScratch, cleanupScratch } from '../src/jobs.mjs';
 import { decidePermission, pendingPermission, permissionController } from '../src/permissions.mjs';
-import { commandPolicy } from '../src/command-permissions.mjs';
+import { commandPolicy as checkCommand } from '../src/command-permissions.mjs';
+import { permissionPolicy } from '../src/permission-policy.mjs';
+import { normalizePermissionCall } from '../src/permission-adapter.mjs';
 import { listRules, rememberRule, revokeRule, withRuleWrite } from '../src/permission-rules.mjs';
+
+const commandPolicy = (call, job, command) => checkCommand(normalizePermissionCall(call, job.engine), job, command);
 
 const windows = { skip: process.platform !== 'win32' && '需要 Windows' };
 const environmentProbe = async command => (await commandPolicy({kind:'execute', name:'pwsh', rawInput:{command}}, {}, command))?.automatic === true;
@@ -402,6 +406,25 @@ test('目录授权不越界，已拒绝文件优先，撤销立即生效', windo
   assert.equal(await invoke(call(file), 'always'), 'allow_once');
   assert.equal(await session(s, 'opencode').invoke(call(file)), 'allow_once');
   assert.equal(await session(s, 'dsh', 'ask').invoke(call(file), 'deny'), 'reject_once');
+});
+
+test('等待另一个窗口保存规则期间取消，不能留下项目授权', windows, async t => {
+  const s = scenario(t);
+  const { job } = session(s, 'claude');
+  const command = 'git status';
+  const raw = shellFor(job.engine, job.workspace)(command);
+  const call = normalizePermissionCall(raw, job.engine);
+  let active = true;
+  const pending = await permissionPolicy(job)(call, { command }, () => active);
+  assert.equal(pending.action, 'ask');
+  assert.equal(pending.rule.value, command);
+  let result;
+  await withRuleWrite(s.data, async () => {
+    result = pending.confirm('always', Date.now() + 30_000);
+    active = false;
+  });
+  assert.notEqual((await result).action, 'allow');
+  assert.deepEqual(listRules(s.data), []);
 });
 
 test('并行记住相同授权只生成一条规则，撤销旧编号不会影响后续授权', windows, async t => {
