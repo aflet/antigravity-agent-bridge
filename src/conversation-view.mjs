@@ -2,28 +2,14 @@ import { inheritedModel, modelPicker } from './model-view.mjs';
 import { engineIds, engineName, outputTokenKey, outputTokenKeys } from './engines.mjs';
 import { claudePicker, claudeSelection, sameClaude } from './claude-view.mjs';
 import { dshPicker, dshSelection, sameDsh } from './dsh-view.mjs';
-import { t, isEnglish } from './i18n.mjs';
+import { t } from './i18n.mjs';
 import { renderEngineTip } from './engine-tip.mjs';
 import { showSettingsScope } from './permission-view.mjs';
-import { checkPresetAvailability, presetToConversationOverrides, presetToGlobalChanges } from './preset-utils.mjs';
+import { conversationList, shortId, shortWorkspace } from './conversation-list-view.mjs';
+import { conversationPresets } from './conversation-presets-view.mjs';
 
 const byId = (id) => document.getElementById(id);
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const presetErrors = new Map([
-  ['最多保存 5 套命名预设。', 'You can save up to 5 named presets.'],
-  ['已存在同名预设。', 'A preset with this name already exists.'],
-  ['预设名称不能为空。', 'Enter a preset name.'],
-  ['预设名称最多 40 个字。', 'Preset names can be up to 40 characters.'],
-  ['找不到指定预设。', 'Preset not found.'],
-  ['预设最大输出 Token 须为正整数或留空。', 'Max output tokens must be a positive whole number or left blank.'],
-  ['预设执行引擎无效。', 'Invalid preset engine.'],
-  ['无效的 OpenCode 模型标识。', 'Invalid OpenCode model ID.'],
-  ['无效的 Harness 模型标识。', 'Invalid Harness model ID.'],
-  ['无效的 Harness 推理等级。', 'Invalid Harness effort level.'],
-  ['无效的 Harness 团队设置。', 'Invalid Harness team setting.'],
-  ['Claude Code 模型标识无效。', 'Invalid Claude Code model ID.'],
-  ['无效的 Claude 推理等级。', 'Invalid Claude effort level.'],
-]);
 const messages = new Map([
   ['正在读取会话…', 'Loading conversations…'],
   ['正在读取会话配置…', 'Loading conversation…'],
@@ -41,29 +27,7 @@ const messages = new Map([
   ['已清理已归档残留。', 'Archived leftovers removed.'],
   ['正在清理…', 'Cleaning up…'],
   ['已应用到本会话。执行前可带入已保存的会话配置。', 'Applied. Choose “Use saved chat settings” before a run.'],
-  ['已应用到全局默认，下次委托生效。', 'Applied to global defaults. Applies to the next task.'],
-  ['已保存预设。', 'Preset saved.'],
-  ['已更新预设。', 'Preset updated.'],
-  ['已重命名预设。', 'Preset renamed.'],
-  ['已删除预设。', 'Preset removed.'],
 ]);
-
-function emptySummary() {
-  return { engine: null, model: null, paused: false, outputDirectory: null };
-}
-
-function summaryFromOverrides(overrides = {}) {
-  const pick = (key) => overrides?.[key] !== null && overrides?.[key] !== undefined ? overrides[key] : null;
-  let model = pick('model');
-  if (model === null) model = pick('dshModel');
-  if (model === null) model = pick('claudeModel');
-  return {
-    engine: pick('engine'),
-    model,
-    paused: overrides?.paused === true,
-    outputDirectory: pick('outputDirectory'),
-  };
-}
 
 export function conversationEditor(request, showFeedback, rememberNames, options = {}) {
   const scope = byId('scope-conversation');
@@ -72,12 +36,6 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   const targetTitle = byId('conversation-target-title');
   const targetMeta = byId('conversation-target-meta');
   const targetKind = byId('conversation-target-kind');
-  const search = byId('conversation-search');
-  const filter = byId('conversation-filter');
-  const workspaceFilter = byId('conversation-workspace-filter');
-  const list = byId('conversation-list');
-  const refresh = byId('conversation-refresh');
-  const pruneArchived = byId('conversation-prune-archived');
   const input = byId('conversation-id');
   const load = byId('conversation-load');
   const editor = byId('conversation-editor');
@@ -105,16 +63,6 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   const modelNote = byId('conversation-model-note');
   const reset = byId('conversation-reset');
   const note = byId('conversation-note');
-  const presetSelect = byId('conversation-preset-select');
-  const presetApply = byId('conversation-preset-apply');
-  const presetApplyGlobal = byId('conversation-preset-apply-global');
-  const presetManager = byId('conversation-preset-manager');
-  const presetName = byId('conversation-preset-name');
-  const presetCreate = byId('conversation-preset-create');
-  const presetRename = byId('conversation-preset-rename');
-  const presetUpdate = byId('conversation-preset-update');
-  const presetDelete = byId('conversation-preset-delete');
-  const presetNote = byId('conversation-preset-note');
 
   let panel;
   let conversationId;
@@ -124,7 +72,6 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   let workspace = '';
   let title = '';
   let alias = '';
-  let conversations;
   let inheritedState = {};
   let effective;
   let savedEngine = null;
@@ -142,21 +89,11 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   let catalogId = 0;
   let loading = false;
   let catalogRequested = false;
-  let modelRequest;
-  let harnessRequest;
-  let claudeRequest;
   let reading = false;
   let listLoading = false;
+  let editsDuringList;
   let saveChain = Promise.resolve();
   let pendingToken = { key: null, value: undefined };
-  let searchTerm = '';
-  let filterMode = 'all';
-  let workspaceQuery = '';
-  let presets = [];
-  let presetBusy = false;
-  let loadingPresets = false;
-  let presetRevision = 0;
-  let presetStatus = null;
   const notes = new Map();
 
   function feedback(element, message, level) {
@@ -168,103 +105,39 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     return inheritedState.engine ?? 'opencode';
   }
 
-  function shortId(id) {
-    return id.slice(0, 8) + '…' + id.slice(-4);
-  }
+  const list = conversationList({
+    selection: () => ({ conversationId, boundId }),
+    onSelect(id) {
+      if (listLoading) return;
+      input.value = id;
+      return readConversation();
+    },
+    onRefresh: refreshList,
+    onPrune: pruneArchived,
+  });
 
-  function shortWorkspace(value) {
-    if (!value) return t('未记录工作区', 'No workspace');
-    return value.split(/[\\/]/).filter(Boolean).pop() || value;
-  }
-
-  function relativeTime(value) {
-    if (!Number.isFinite(value) || value <= 0) return t('时间未知', 'Unknown time');
-    const diff = Math.max(0, Date.now() - value);
-    const minutes = Math.floor(diff / 60_000);
-    if (minutes < 1) return t('刚刚', 'Just now');
-    if (minutes < 60) return t(minutes + ' 分钟前', minutes + ' min ago');
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return t(hours + ' 小时前', hours + ' h ago');
-    const days = Math.floor(hours / 24);
-    return t(days + ' 天前', days + ' d ago');
-  }
+  const presets = conversationPresets({
+    request,
+    context: () => ({ panel, conversationId, workspace, revision, busy: reading || listLoading, hidden: editor.hidden }),
+    fields: currentPresetFields,
+    save: autoSave,
+    async onGlobalSynced(state) {
+      const targetPanel = panel;
+      await options.onGlobalSynced?.(state);
+      if (panel === targetPanel && conversationId && !editor.hidden) void syncActive();
+    },
+  });
 
   function updateControls() {
     const busy = reading || listLoading;
-    search.disabled = filter.disabled = workspaceFilter.disabled = refresh.disabled = pruneArchived.disabled = busy;
+    list.setBusy(busy);
     input.disabled = load.disabled = busy;
     engine.disabled = busy || !conversationId;
     inheritButton.disabled = busy || !conversationId || !engine.value;
     reset.disabled = busy || !conversationId || editor.hidden;
     pruneHiddenButton.disabled = busy;
     if (opencodeRefresh) opencodeRefresh.disabled = busy || editor.hidden || (engine.value || inheritedEngine()) !== 'opencode' || loading;
-    updatePresetControls(busy);
-  }
-
-  function selectedPreset() {
-    return presets.find((item) => item.id === presetSelect.value);
-  }
-
-  function updatePresetControls(busy = reading || listLoading) {
-    const locked = busy || presetBusy || loadingPresets || editor.hidden;
-    const selected = Boolean(selectedPreset());
-    presetSelect.disabled = locked || !presets.length;
-    presetName.disabled = busy || presetBusy;
-    presetApply.disabled = locked || !conversationId || !selected;
-    presetApplyGlobal.disabled = busy || presetBusy || loadingPresets || !selected;
-    presetCreate.disabled = busy || presetBusy;
-    presetRename.disabled = busy || presetBusy || !selected;
-    presetUpdate.disabled = busy || presetBusy || !selected;
-    presetDelete.disabled = busy || presetBusy || !selected;
-  }
-
-  function renderPresetNote() {
-    if (!presetNote) return;
-    if (!presetStatus) {
-      presetNote.textContent = '';
-      presetNote.dataset.level = '';
-      presetNote.hidden = true;
-      return;
-    }
-    presetNote.textContent = isEnglish() ? presetStatus.en : presetStatus.zh;
-    presetNote.dataset.level = presetStatus.level || '';
-    presetNote.hidden = false;
-  }
-
-  function showPresetNote(zh, en, level = '') {
-    presetStatus = zh ? { zh, en, level } : null;
-    renderPresetNote();
-  }
-
-  function renderPresets(selectId) {
-    const previous = selectId !== undefined ? selectId : presetSelect.value;
-    const placeholder = new Option(presets.length
-      ? t('选择预设…', 'Select a preset…')
-      : t('暂无保存的预设', 'No saved presets'), '');
-    presetSelect.replaceChildren(placeholder, ...presets.map((preset) => new Option(preset.name || preset.id, preset.id)));
-    presetSelect.value = presets.some((preset) => preset.id === previous) ? previous : '';
-    updatePresetControls();
-  }
-
-  async function loadPresets() {
-    if (!panel) return;
-    const startPanel = panel;
-    const startRevision = presetRevision;
-    loadingPresets = true;
-    updateControls();
-    try {
-      const data = await request('opencode_preset', { panel, action: 'list' });
-      if (panel !== startPanel || presetRevision !== startRevision) return;
-      if (!Array.isArray(data?.presets)) return;
-      presets = data.presets;
-      renderPresets();
-    } catch { /* Preset store is optional until the sidebar can read it. */ }
-    finally {
-      if (panel === startPanel && presetRevision === startRevision) {
-        loadingPresets = false;
-        updateControls();
-      }
-    }
+    presets.updateControls();
   }
 
   function currentPresetFields() {
@@ -292,191 +165,8 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     return draft;
   }
 
-  function presetFailure(error) {
-    const message = error?.message || String(error);
-    return { zh: message, en: presetErrors.get(message) ?? message };
-  }
-
-  function probePresetCatalog(preset) {
-    return request('opencode_list_models', {
-      panel, engine: preset.engine,
-      ...(workspace && { workspace }),
-      ...(preset.engine === 'claude' && preset.claudeModel ? { claudeModel: preset.claudeModel } : {}),
-    });
-  }
-
-  async function applyPresetToConversation() {
-    const preset = selectedPreset();
-    if (!preset) { showPresetNote('请先选择预设。', 'Select a preset first.', 'warning'); return; }
-    if (!panel || !conversationId || presetBusy) return;
-    const targetId = conversationId;
-    const targetRevision = revision;
-    presetBusy = true;
-    updateControls();
-    showPresetNote('正在读取模型列表…', 'Loading models…');
-    try {
-      let catalog;
-      try { catalog = await probePresetCatalog(preset); }
-      catch {
-        if (revision !== targetRevision) return;
-        showPresetNote('无法读取模型列表，未应用预设，原有配置已保留。',
-          'Could not load models. Preset not applied. Existing settings were kept.', 'warning');
-        return;
-      }
-      if (revision !== targetRevision || conversationId !== targetId) return;
-      const availability = checkPresetAvailability(preset, catalog);
-      if (!availability.available) {
-        showPresetNote(availability.warning + ' 原有有效配置已保留。',
-          availability.warningEn + ' Existing settings were kept.', 'warning');
-        return;
-      }
-      const state = await autoSave(presetToConversationOverrides(preset), { success: '已应用到本会话。执行前可带入已保存的会话配置。' });
-      if (revision !== targetRevision) return;
-      if (state) showPresetNote('已应用到本会话。执行前可带入已保存的会话配置。', 'Applied. Choose “Use saved chat settings” before a run.', 'ok');
-      else showPresetNote('应用预设失败，原有配置已保留。', 'Could not apply preset. Existing settings were kept.', 'error');
-    } finally {
-      presetBusy = false;
-      updateControls();
-    }
-  }
-
-  async function applyPresetToGlobal() {
-    const preset = selectedPreset();
-    if (!preset) { showPresetNote('请先选择预设。', 'Select a preset first.', 'warning'); return; }
-    if (!panel || presetBusy) return;
-    presetBusy = true;
-    updateControls();
-    showPresetNote('正在读取模型列表…', 'Loading models…');
-    try {
-      let catalog;
-      try { catalog = await probePresetCatalog(preset); }
-      catch {
-        showPresetNote('无法读取模型列表，未应用预设，原有配置已保留。',
-          'Could not load models. Preset not applied. Existing settings were kept.', 'warning');
-        return;
-      }
-      const availability = checkPresetAvailability(preset, catalog);
-      if (!availability.available) {
-        showPresetNote(availability.warning + ' 原有有效配置已保留。',
-          availability.warningEn + ' Existing settings were kept.', 'warning');
-        return;
-      }
-      const state = await request('opencode_switch', { panel, ...presetToGlobalChanges(preset) });
-      await options.onGlobalSynced?.(state);
-      showPresetNote('已应用到全局默认，下次委托生效。', 'Applied to global defaults. Applies to the next task.', 'ok');
-      if (conversationId && !editor.hidden) void syncActive();
-    } catch (error) {
-      const translated = presetFailure(error);
-      showPresetNote(translated.zh, translated.en, 'error');
-    } finally {
-      presetBusy = false;
-      updateControls();
-    }
-  }
-
-  async function createPreset() {
-    if (!panel || presetBusy) return;
-    const name = presetName.value.trim();
-    if (!name) { showPresetNote('请输入预设名称。', 'Enter a preset name.', 'warning'); return; }
-    presetBusy = true;
-    updateControls();
-    try {
-      const data = await request('opencode_preset', { panel, action: 'create', name, ...currentPresetFields() });
-      if (Array.isArray(data?.presets)) presets = data.presets;
-      const createdId = data?.preset?.id || '';
-      renderPresets(createdId);
-      presetName.value = selectedPreset()?.name || name;
-      showPresetNote('已保存预设。', 'Preset saved.', 'ok');
-    } catch (error) {
-      const translated = presetFailure(error);
-      showPresetNote(translated.zh, translated.en, 'error');
-    } finally {
-      presetBusy = false;
-      updateControls();
-    }
-  }
-
-  async function renamePreset() {
-    const preset = selectedPreset();
-    if (!preset) { showPresetNote('请先选择预设。', 'Select a preset first.', 'warning'); return; }
-    if (!panel || presetBusy) return;
-    const name = presetName.value.trim();
-    if (!name) { showPresetNote('请输入预设名称。', 'Enter a preset name.', 'warning'); return; }
-    presetBusy = true;
-    updateControls();
-    try {
-      const data = await request('opencode_preset', { panel, action: 'update', id: preset.id, name });
-      if (Array.isArray(data?.presets)) presets = data.presets;
-      renderPresets(preset.id);
-      presetName.value = data?.preset?.name || name;
-      showPresetNote('已重命名预设。', 'Preset renamed.', 'ok');
-    } catch (error) {
-      const translated = presetFailure(error);
-      showPresetNote(translated.zh, translated.en, 'error');
-    } finally {
-      presetBusy = false;
-      updateControls();
-    }
-  }
-
-  async function updatePreset() {
-    const preset = selectedPreset();
-    if (!preset) { showPresetNote('请先选择预设。', 'Select a preset first.', 'warning'); return; }
-    if (!panel || presetBusy) return;
-    presetBusy = true;
-    updateControls();
-    try {
-      const data = await request('opencode_preset', { panel, action: 'update', id: preset.id, ...currentPresetFields() });
-      if (Array.isArray(data?.presets)) presets = data.presets;
-      renderPresets(preset.id);
-      presetName.value = selectedPreset()?.name || preset.name;
-      showPresetNote('已更新预设。', 'Preset updated.', 'ok');
-    } catch (error) {
-      const translated = presetFailure(error);
-      showPresetNote(translated.zh, translated.en, 'error');
-    } finally {
-      presetBusy = false;
-      updateControls();
-    }
-  }
-
-  async function deletePreset() {
-    const preset = selectedPreset();
-    if (!preset) { showPresetNote('请先选择预设。', 'Select a preset first.', 'warning'); return; }
-    if (!panel || presetBusy) return;
-    presetBusy = true;
-    updateControls();
-    try {
-      const data = await request('opencode_preset', { panel, action: 'remove', id: preset.id });
-      if (Array.isArray(data?.presets)) presets = data.presets;
-      const nextId = presets[0]?.id || '';
-      renderPresets(nextId);
-      presetName.value = selectedPreset()?.name || '';
-      showPresetNote('已删除预设。', 'Preset removed.', 'ok');
-    } catch (error) {
-      const translated = presetFailure(error);
-      showPresetNote(translated.zh, translated.en, 'error');
-    } finally {
-      presetBusy = false;
-      updateControls();
-    }
-  }
-
   function mode(conversation) {
     showSettingsScope(conversation ? 'conversation' : 'global');
-  }
-
-  function node(tag, className, text) {
-    const element = document.createElement(tag);
-    if (className) element.className = className;
-    if (text !== undefined && text !== null) element.textContent = text;
-    return element;
-  }
-
-  function makeBadge(text, level) {
-    const element = node('span', 'badge', text);
-    if (level) element.dataset.level = level;
-    return element;
   }
 
   function describeOverrideKey(key) {
@@ -505,81 +195,20 @@ export function conversationEditor(request, showFeedback, rememberNames, options
       hiddenOverrides.map(describeOverrideKey).join(' · ');
   }
 
-  function renderList() {
-    const all = Array.isArray(conversations) ? conversations : [];
-    const workspaces = [...new Set(all.map((item) => item.workspace).filter(Boolean))];
-    if (workspaceQuery && !workspaces.includes(workspaceQuery)) workspaceQuery = '';
-    workspaceFilter.replaceChildren(new Option(t('全部工作区', 'All workspaces'), ''),
-      ...workspaces.map((item) => new Option(item, item)));
-    workspaceFilter.value = workspaceQuery;
-    filter.value = filterMode;
-
-    const sorted = all.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    const recentId = sorted[0]?.conversationId;
-    const term = searchTerm.trim().toLowerCase();
-    const visible = sorted.filter((item) => {
-      if (filterMode === 'saved' && !item.saved) return false;
-      if (workspaceQuery && item.workspace !== workspaceQuery) return false;
-      if (!term) return true;
-      const haystack = [item.alias, item.title, item.workspace, item.conversationId]
-        .filter(Boolean).join(' ').toLowerCase();
-      return haystack.includes(term);
-    });
-    if (!visible.length) {
-      list.replaceChildren(node('p', 'conversation-empty muted', t('没有匹配的会话。', 'No matching conversations.')));
-      return;
+  async function loadOptions(current, action = 'list') {
+    // The editor is usable before the sidebar finishes loading. Preserve saves
+    // confirmed during this request, including those for a previously open chat.
+    const edits = new Map();
+    editsDuringList = edits;
+    try {
+      const data = await request('opencode_conversation', { panel, action });
+      if (current !== revision || editsDuringList !== edits) return;
+      list.replace(data.conversations ?? (action === 'list' ? [] : undefined), edits.values());
+      if (conversationId && !title) renderMeta();
+      return data;
+    } finally {
+      if (editsDuringList === edits) editsDuringList = undefined;
     }
-    const cards = visible.map((item) => {
-      const card = node('button', 'conversation-card');
-      card.type = 'button';
-      card.title = [item.title, item.workspace, item.conversationId].filter(Boolean).join(' · ');
-      card.setAttribute('aria-pressed', String(item.conversationId === conversationId));
-      card.dataset.conversationId = item.conversationId;
-      if (item.conversationId === conversationId) card.className += ' selected';
-      const head = node('span', 'conversation-card-head');
-      const titleEl = node('strong', 'conversation-title', item.alias || item.title || item.conversationId);
-      titleEl.title = item.conversationId;
-      head.append(titleEl);
-      if (item.conversationId === recentId) head.append(makeBadge(t('最近活跃', 'Recent'), 'active'));
-      if (item.conversationId === boundId) head.append(makeBadge(t('关联会话', 'Linked'), 'active'));
-      if (item.archived) head.append(makeBadge(t('已归档', 'Archived'), 'warning'));
-      if (item.saved) head.append(makeBadge(t('已配置', 'Configured'), 'active'));
-      const badges = node('span', 'conversation-badges');
-      const summary = item.overridesSummary ?? emptySummary();
-      if (summary.engine) badges.append(makeBadge(engineName(summary.engine)));
-      if (summary.model !== null && summary.model !== undefined) {
-        badges.append(makeBadge(summary.model === '' ? t('默认模型', 'Default model') : summary.model));
-      }
-      if (summary.paused) badges.append(makeBadge(t('已暂停', 'Paused'), 'warning'));
-      if (summary.outputDirectory !== null && summary.outputDirectory !== undefined) {
-        badges.append(makeBadge(t('产物 ', 'Output ') + (summary.outputDirectory || 'opencode-output')));
-      }
-      if (item.hiddenOverrides?.length) {
-        badges.append(makeBadge(t('其他引擎 ', 'Other engines ') + item.hiddenOverrides.length, 'warning'));
-      }
-      card.append(head);
-      if (item.alias && item.title) card.append(node('span', 'conversation-subtitle muted', item.title));
-      card.append(badges);
-      const meta = [relativeTime(item.updatedAt), shortWorkspace(item.workspace), shortId(item.conversationId)]
-        .filter(Boolean).join(' · ');
-      card.append(node('span', 'conversation-meta muted', meta));
-      card.addEventListener('click', () => {
-        if (listLoading) return;
-        input.value = item.conversationId;
-        return readConversation();
-      });
-      return card;
-    });
-    list.replaceChildren(...cards);
-  }
-
-  async function loadOptions(current) {
-    const data = await request('opencode_conversation', { panel, action: 'list' });
-    if (current !== revision) return;
-    conversations = data.conversations ?? [];
-    if (workspaceQuery && !conversations.some((item) => item.workspace === workspaceQuery)) workspaceQuery = '';
-    if (conversationId && !title) renderMeta();
-    renderList();
   }
 
   async function open() {
@@ -589,7 +218,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     }
     if (!conversationId) return openConversation(boundId, boundWorkspace);
     mode(true);
-    void loadPresets();
+    void presets.load();
     await refreshList();
     await syncActive();
   }
@@ -600,7 +229,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     reading = listLoading = loading = catalogRequested = false;
     input.value = '';
     clearActiveState();
-    renderList();
+    list.render();
     picker.open = true;
     updateControls();
     feedback(note, '');
@@ -620,7 +249,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     const target = typeof id === 'string' ? id.trim().toLowerCase() : '';
     mode(true);
     clearSelection();
-    void loadPresets();
+    void presets.load();
     if (!target) return refreshList();
     if (!uuid.test(target)) return feedback(note, '会话 ID 须为有效 UUID。', 'error');
     input.value = target;
@@ -638,7 +267,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
       : source === 'project' ? t('继承项目配置', 'Project defaults') : t('继承全局默认', 'Global defaults');
     targetKind.textContent = linked ? t('当前会话', 'Current conversation')
       : conversationId ? t('已选会话', 'Selected conversation') : t('会话配置', 'Conversation settings');
-    const name = title || conversations?.find(item => item.conversationId === conversationId)?.title;
+    const name = title || list.find(conversationId)?.title;
     targetTitle.textContent = conversationId ? alias || name || t('未命名会话', 'Untitled conversation')
       : t('选择要配置的会话', 'Choose a conversation');
     targetTitle.title = conversationId ? [name, workspace, conversationId].filter(Boolean).join(' · ') : '';
@@ -722,11 +351,11 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     opencode.hidden = selected !== 'opencode';
     const busy = editor.hidden || reading || listLoading;
     claudeChoice.display(selected === 'claude', busy);
-    if (selected === 'claude') claudeRequest = claudeChoice.load(panel, workspace || undefined, refreshModels);
+    if (selected === 'claude') void claudeChoice.load(panel, workspace || undefined, refreshModels);
     harness.inherit(dshSelection(inheritedState));
     harness.display(selected === 'dsh', busy);
-    if (selected === 'dsh') harnessRequest = harness.load(panel, workspace || undefined, refreshModels);
-    if (!opencode.hidden && (!catalogRequested || (refreshModels && !loading))) modelRequest = loadModels(refreshModels);
+    if (selected === 'dsh') void harness.load(panel, workspace || undefined, refreshModels);
+    if (!opencode.hidden && (!catalogRequested || (refreshModels && !loading))) void loadModels(refreshModels);
     modelChoice.setDisabled(busy || loading || opencode.hidden);
     if (opencodeRefresh) opencodeRefresh.disabled = busy || loading || opencode.hidden;
     updateOutputControls();
@@ -795,36 +424,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     source = '';
     renderMeta();
     byId('conversation-advanced').open = byId('conversation-profiles').open = false;
-    presetManager.open = false;
-    presetStatus = null;
-    renderPresetNote();
-  }
-
-  function updateListEntry(state) {
-    if (!Array.isArray(conversations) || !state?.conversationId) return;
-    let item = conversations.find((entry) => entry.conversationId === state.conversationId);
-    if (!item) {
-      item = {
-        conversationId: state.conversationId, workspace: state.workspace || '', title: state.title || '',
-        alias: state.alias || '', updatedAt: state.updatedAt || Date.now(), saved: state.saved === true,
-        hiddenOverrides: state.hiddenOverrides || [], overridesSummary: state.overridesSummary || summaryFromOverrides(state.overrides),
-        archived: state.archived === true, pinned: state.pinned === true, runState: state.runState || '', updateTime: state.updateTime ?? null,
-      };
-      conversations.push(item);
-    } else {
-      item.saved = state.saved === true;
-      item.alias = state.alias ?? '';
-      if (state.title) item.title = state.title;
-      if (state.workspace) item.workspace = state.workspace;
-      item.hiddenOverrides = state.hiddenOverrides || [];
-      item.overridesSummary = state.overridesSummary || summaryFromOverrides(state.overrides);
-      if (state.archived !== undefined) item.archived = state.archived;
-      if (state.pinned !== undefined) item.pinned = state.pinned;
-      if (state.runState !== undefined) item.runState = state.runState;
-      if (state.updateTime !== undefined) item.updateTime = state.updateTime;
-      if (Number.isFinite(state.updatedAt)) item.updatedAt = Math.max(item.updatedAt || 0, state.updatedAt);
-    }
-    renderList();
+    presets.close();
   }
 
   function applyState(state, { refreshModels = false, message } = {}) {
@@ -834,41 +434,26 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     title = state.title || title || '';
     alias = typeof state.alias === 'string' ? state.alias : '';
     savedAlias = alias;
-    aliasInput.value = alias;
     if (state.inherited) inheritedState = state.inherited;
     effective = state.effective || effective || {};
     hiddenOverrides = Array.isArray(state.hiddenOverrides) ? state.hiddenOverrides : [];
     const rawOverrides = state.overrides ?? {};
     savedEngine = rawOverrides.engine ?? null;
-    savedModel = rawOverrides.model !== null && rawOverrides.model !== undefined ? rawOverrides.model : null;
+    savedModel = rawOverrides.model ?? null;
     savedDsh = dshSelection(rawOverrides);
     savedClaude = claudeSelection(rawOverrides);
     savedPaused = rawOverrides.paused === true ? true : null;
-    savedOutput = rawOverrides.outputDirectory !== null && rawOverrides.outputDirectory !== undefined
-      ? rawOverrides.outputDirectory : null;
+    savedOutput = rawOverrides.outputDirectory ?? null;
     savedLimits = Object.fromEntries(outputTokenKeys.map((key) => [key, rawOverrides[key] ?? null]));
-    draftLimits = { ...savedLimits };
-    currentLimitKey = undefined;
-    pendingToken = { key: null, value: undefined };
-    engine.value = savedEngine ?? '';
-    paused.checked = savedPaused;
-    outputInherit.checked = savedOutput === null;
-    output.value = savedOutput ?? '';
-    modelChoice.render(savedModel ?? inheritedModel);
-    harness.render(savedDsh);
-    claudeChoice.render(savedClaude);
     editor.hidden = false;
     if (conversationId) input.value = conversationId;
     renderMeta();
-    renderHiddenOverrides();
-    updateListEntry(state);
-    showEngine(refreshModels);
-    updateControls();
+    list.update(state);
+    restoreSavedControls(refreshModels);
     if (message !== undefined) feedback(note, message);
-
   }
 
-  function restoreSavedControls() {
+  function restoreSavedControls(refreshModels = false) {
     engine.value = savedEngine ?? '';
     modelChoice.render(savedModel ?? inheritedModel);
     harness.render(savedDsh);
@@ -881,7 +466,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     currentLimitKey = undefined;
     pendingToken = { key: null, value: undefined };
     renderHiddenOverrides();
-    showEngine(false);
+    showEngine(refreshModels);
   }
 
   function enqueueSave(task) {
@@ -899,6 +484,16 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   }
 
   function autoSave(patch, { alias: aliasValue, pruneHidden = false, success } = {}) {
+    return saveConversation({
+      action: 'save',
+      ...(patch !== undefined && { overrides: patch }),
+      ...(aliasValue !== undefined && { alias: aliasValue }),
+      ...(pruneHidden && { pruneHidden: true }),
+    }, success);
+  }
+
+  // Snapshot the target before enqueueing, even if the user opens another chat.
+  function saveConversation(changes, success) {
     if (!panel || !conversationId) return Promise.resolve(undefined);
     const targetId = conversationId;
     const targetRevision = revision;
@@ -907,17 +502,14 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     return enqueueSave(async () => {
       if (revision === targetRevision) feedback(note, '正在保存…');
       try {
-        const args = {
-          panel: targetPanel, action: 'save', conversationId: targetId,
+        const state = await requestSettings({
+          panel: targetPanel, conversationId: targetId, ...changes,
           ...(targetWorkspace && { workspace: targetWorkspace }),
-          ...(patch !== undefined && { overrides: patch }),
-          ...(aliasValue !== undefined && { alias: aliasValue }),
-          ...(pruneHidden && { pruneHidden: true }),
-        };
-        const state = await requestSettings(args);
+        });
         if (panel !== targetPanel) return;
+        editsDuringList?.set(targetId, state);
         if (revision !== targetRevision || conversationId !== targetId) {
-          updateListEntry(state);
+          list.update(state);
           return;
         }
         const fallback = state.saved ? '已保存。执行前可带入已保存的会话配置。' : '已恢复继承设置。';
@@ -951,7 +543,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     const raw = input.value.trim().toLowerCase();
     if (!raw) return feedback(note, '请选择会话或输入会话 ID。', 'error');
     if (!uuid.test(raw)) return feedback(note, '会话 ID 须为有效 UUID。', 'error');
-    const listed = conversations?.find((item) => item.conversationId === raw);
+    const listed = list.find(raw);
     const readWorkspace = (typeof overrideWorkspace === 'string' && overrideWorkspace.trim()) || listed?.workspace || '';
     const current = ++revision;
     ++catalogId;
@@ -987,31 +579,6 @@ export function conversationEditor(request, showFeedback, rememberNames, options
         updateControls();
       }
     }
-  }
-
-  function resetConversation() {
-    if (!panel || !conversationId) return Promise.resolve();
-    const targetId = conversationId;
-    const targetRevision = revision;
-    const targetPanel = panel;
-    const targetWorkspace = workspace;
-    return enqueueSave(async () => {
-      if (revision === targetRevision) feedback(note, '正在保存…');
-      try {
-        const state = await requestSettings({
-          panel: targetPanel, action: 'reset', conversationId: targetId,
-          ...(targetWorkspace && { workspace: targetWorkspace }),
-        });
-        if (panel !== targetPanel) return;
-        if (revision !== targetRevision || conversationId !== targetId) return updateListEntry(state);
-        applyState(state, { message: '已恢复继承设置。' });
-      } catch (error) {
-        if (revision === targetRevision && conversationId === targetId) {
-          restoreSavedControls();
-          feedback(note, error.message || String(error), 'error');
-        }
-      }
-    });
   }
 
   function syncActive() {
@@ -1076,19 +643,6 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   defaults.addEventListener('click', () => mode(false));
   scope.addEventListener('click', () => open());
 
-  search.addEventListener('input', () => {
-    searchTerm = search.value ?? '';
-    renderList();
-  });
-  filter.addEventListener('change', () => {
-    filterMode = filter.value === 'saved' ? 'saved' : 'all';
-    renderList();
-  });
-  workspaceFilter.addEventListener('change', () => {
-    workspaceQuery = workspaceFilter.value ?? '';
-    renderList();
-  });
-
   async function refreshList() {
     if (listLoading) return;
     const current = revision;
@@ -1107,29 +661,27 @@ export function conversationEditor(request, showFeedback, rememberNames, options
       }
     }
   }
-  refresh.addEventListener('click', refreshList);
 
-  pruneArchived.addEventListener('click', async () => {
-    if (pruneArchived.disabled) return;
+  async function pruneArchived() {
     const current = revision;
     listLoading = true;
     updateControls();
     feedback(note, '正在清理…');
     try {
-      const data = await request('opencode_conversation', { panel, action: 'prune_archived' });
-      if (current !== revision) return;
-      conversations = data.conversations ?? conversations ?? [];
-      renderList();
+      const data = await loadOptions(current, 'prune_archived');
+      if (current !== revision || !data) return;
       feedback(note, '已清理已归档残留。');
       const removed = data.conversationIds ?? [];
       if (conversationId && removed.includes(conversationId)) void syncActive();
     } catch (error) {
       if (current === revision) feedback(note, error.message || String(error), 'error');
     } finally {
-      listLoading = false;
-      updateControls();
+      if (current === revision) {
+        listLoading = false;
+        updateControls();
+      }
     }
-  });
+  }
 
   function changeEngine(value) {
     if (!conversationId || editor.hidden || engine.disabled) return;
@@ -1189,7 +741,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     if (!opencodeRefresh.disabled) void loadModels(true);
   });
 
-  reset.addEventListener('click', () => { void resetConversation(); });
+  reset.addEventListener('click', () => { void saveConversation({ action: 'reset' }, '已恢复继承设置。'); });
   pruneHiddenButton.addEventListener('click', () => {
     if (!conversationId) return;
     void autoSave({}, { pruneHidden: true, success: '已清理其他引擎残留。' });
@@ -1203,66 +755,33 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   });
   load.addEventListener('click', () => { void readConversation(); });
 
-  presetSelect.addEventListener('change', () => {
-    const preset = selectedPreset();
-    presetName.value = preset?.name ?? '';
-    updatePresetControls();
-  });
-  presetApply.addEventListener('click', () => { void applyPresetToConversation(); });
-  presetApplyGlobal.addEventListener('click', () => { void applyPresetToGlobal(); });
-  presetCreate.addEventListener('click', () => { void createPreset(); });
-  presetRename.addEventListener('click', () => { void renamePreset(); });
-  presetUpdate.addEventListener('click', () => { void updatePreset(); });
-  presetDelete.addEventListener('click', () => { void deletePreset(); });
-
   function resetEditor(id) {
     ++revision;
     ++catalogId;
-    ++presetRevision;
     saveChain = Promise.resolve();
-    harness.reset();
-    claudeChoice.reset();
+    editsDuringList = undefined;
     loading = false;
     catalogRequested = false;
     reading = false;
     listLoading = false;
-    presetBusy = false;
-    loadingPresets = false;
-    presets = [];
-    presetStatus = null;
     panel = id;
     boundId = boundWorkspace = '';
     picker.open = true;
     byId('conversation-management').open = false;
-    conversations = undefined;
-    inheritedState = {};
-    effective = undefined;
-    hiddenOverrides = [];
+    list.reset();
     notes.clear();
-    notes.delete(note);
     clearActiveState();
     input.value = '';
-    searchTerm = '';
-    search.value = '';
-    filterMode = 'all';
-    filter.value = 'all';
-    workspaceQuery = '';
-    workspaceFilter.replaceChildren(new Option(t('全部工作区', 'All workspaces'), ''));
-    workspaceFilter.value = '';
-    list.replaceChildren();
     scope.setAttribute('aria-pressed', 'false');
     byId('conversation-settings').hidden = true;
-    presetManager.open = false;
-    presetName.value = '';
-    renderPresets('');
-    renderPresetNote();
+    presets.reset();
     feedback(note, '');
     updateControls();
   }
 
   // A language change must not re-read the conversation or replace draft values.
   function relocalize() {
-    if (conversations) renderList();
+    list.relocalize();
     harness.relocalize();
     claudeChoice.relocalize();
     modelChoice.relocalize();
@@ -1273,8 +792,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
       updateOutputControls();
       showEffective();
     }
-    renderPresets();
-    renderPresetNote();
+    presets.relocalize();
     for (const [element, { message, level }] of notes) feedback(element, message, level);
   }
 

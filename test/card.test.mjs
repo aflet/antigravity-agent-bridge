@@ -9,10 +9,12 @@ import { helpLinks } from '../src/help-links.mjs';
 import { repairRequest } from '../src/ai-repair.mjs';
 import { buildSync } from 'esbuild';
 
-const source = buildSync({
+const build = buildSync({
   entryPoints: [path.join(project, 'src/card.mjs')], bundle: true, write: false,
   platform: 'node', format: 'cjs', external: ['@modelcontextprotocol/ext-apps'],
-}).outputFiles[0].text;
+  absWorkingDir: project, metafile: true,
+});
+const source = build.outputFiles[0].text;
 const template = fs.readFileSync(path.join(plugin, packaged ? 'bundle' : 'src', 'card.html'), 'utf8');
 
 // Exercise the actual event handlers with a fake MCP bridge and a deterministic clock.
@@ -804,6 +806,44 @@ function panelData(name) {
 }
 
 const panelResult = { _meta: { opencodePanel: 'demo' } };
+
+test('设置和执行卡切换后丢弃旧请求，只有当前视图可以恢复轮询', async () => {
+  const firstPanel = Promise.withResolvers();
+  const firstRun = Promise.withResolvers();
+  const ui = card((name, args) => {
+    if (name === 'opencode_switch' && args.panel === 'demo') return firstPanel.promise;
+    if (name === 'opencode_job_status') return firstRun.promise;
+    return panelData(name);
+  });
+  await ui.open(panelResult);
+  await ui.open();
+  firstPanel.resolve({ ...panelData('opencode_switch'), language: 'en', last: done });
+  await flush();
+  assert.equal(ui.element('last').dataset.state, 'starting');
+  assert.equal(ui.timers.size, 0);
+  await ui.open({ _meta: { opencodePanel: 'next' } });
+  firstRun.resolve(awaitingChoice);
+  await flush();
+  assert.equal(ui.element('last').dataset.state, 'pending');
+  assert.equal(ui.element('execution-choice').hidden, true);
+  assert.equal(ui.element('last').className, '');
+  assert.equal(await ui.tick(), 15000);
+  await ui.teardown();
+  await ui.hide(true);
+  await ui.hide(false);
+  assert.equal(ui.timers.size, 0);
+});
+
+test('重放同一任务时，仅验收状态改变也会刷新结果行', async () => {
+  const ui = card(['reported', 'passed'].map(status => ({ ...done, acceptance: { status, message: '核对结果' } })));
+  await ui.open();
+  const result = ui.element('run-result');
+  assert.equal(result.items.some(row => row.dataset.level === 'success'), false);
+  await ui.open();
+  assert.equal(ui.element('last').textContent, '验收通过');
+  assert.equal(result.items.some(row => row.dataset.level === 'success'), true);
+  await ui.teardown();
+});
 
 test('授权管理按项目和类型筛选，切换语言保留内容，单条撤销只提交目标 ID', async () => {
   const first = 'D:/demo';
@@ -3625,9 +3665,16 @@ test('内联确认卡变更列表本地化 engine、paused 与 outputDirectory �
 
 test('卡片模板包含所有绑定控件，安装包内嵌脚本语法正确', () => {
   const html = fs.readFileSync(path.join(plugin, packaged ? 'bundle' : 'src', 'card.html'), 'utf8');
-  const source = fs.readFileSync(path.join(project, 'src/card.mjs'), 'utf8');
-  for (const [, id] of source.matchAll(/getElementById\('([^']+)'\)/g)) {
-    assert.equal(html.split('id="' + id + '"').length, 2, id);
+  // Follow the actual card dependency graph, including newly extracted views.
+  const modules = Object.keys(build.metafile.inputs).filter(file => file.startsWith('src/'));
+  assert.ok(modules.includes('src/card.mjs'));
+  for (const file of modules) {
+    const code = fs.readFileSync(path.join(project, file), 'utf8');
+    const direct = code.includes('document.getElementById(id)');
+    for (const [, method, id] of code.matchAll(/(getElementById|byId)\('([^']+)'\)/g)) {
+      if (method === 'byId' && !direct) continue; // Engine pickers add a scope prefix.
+      assert.equal(html.split('id="' + id + '"').length, 2, file + ' #' + id);
+    }
   }
   if (packaged) {
     const script = html.match(/<script>([\s\S]+)<\/script>/)[1];

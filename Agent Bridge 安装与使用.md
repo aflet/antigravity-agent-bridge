@@ -1,6 +1,6 @@
 # Agent Bridge 安装与使用
 
-当前版本 **5.7.0**。
+当前版本 **5.8.0**。
 
 Agent Bridge 是 Google Antigravity 的第三方插件。Antigravity 负责只读分析、项目规划、设计决策和结果审查。OpenCode、DeepSeek Harness 或 Claude Code 按全局、项目或会话设置执行修改、构建、测试和文件交付。
 
@@ -53,7 +53,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 **从 v5.3.0 或更早版本升级时，请手动安装一次。** GitHub 仓库已改名，旧版更新程序只接受原仓库地址。v5.3.1 起可从新地址联网更新。
 
-首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.7.0.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.7.0**。原有配置和任务记录继续使用。
+首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.8.0.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.8.0**。原有配置和任务记录继续使用。
 
 ### 联网更新
 
@@ -375,6 +375,7 @@ agy plugin validate . --strict
 
 ## 版本记录
 
+- **5.8.0** 拆分设置、会话列表、预设、任务历史和执行卡片。切换视图时独立管理刷新和请求，保留原有布局、操作方式和权限设置。
 - **5.7.0** 服务端将配置管理和任务管理从 MCP 工具注册代码中拆出。权限策略、配置格式和操作方式保持不变，升级后无需重新配置。
 - **5.6.1** 智能授权将本次任务授权与项目规则分开。临时脚本的重复运行和覆盖可分别授权，任务结束后失效。
 - **5.6.0** 统一三个执行器的权限请求格式，分开处理规则判断和用户确认。保留现有权限模式、确认卡片和项目规则。
