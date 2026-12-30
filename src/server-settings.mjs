@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { checkEnvSchema } from './check-command.mjs';
 import { conversationStore } from './conversations.mjs';
 import { isDshModel } from './dsh-models.mjs';
 import { claudeEfforts, defaultOutputTokens, dshEfforts, engineIds, harnessOptions, isClaudeModel, outputTokenKeys, teamSetting } from './engines.mjs';
@@ -35,9 +36,13 @@ const outputDirectorySchema = z.string().trim().max(1024).refine((value) => {
   const withoutDrive = value.replace(/^[a-z]:[\\/]/i, '');
   return !/[\u0000-\u001f<>:"|?*]/.test(withoutDrive);
 }, '请输入有效的文件夹路径。');
+const verifierDirectorySchema = z.string().trim().min(1).max(1024)
+  .refine((value) => !/[\0\r\n]/.test(value), '请输入有效的检查工作目录。');
 export const verifierSchema = z.object({
   command: z.string().trim().min(1).max(2048).refine((value) => !/[\0\r\n]/.test(value), '请输入一行 PowerShell 检查命令。'),
   timeoutSeconds: z.number().int().min(1).max(300),
+  directory: verifierDirectorySchema.optional(),
+  env: checkEnvSchema.optional(),
 }).strict();
 
 export const switchSchema = z.object({

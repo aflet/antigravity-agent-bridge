@@ -2,6 +2,7 @@ import path from 'node:path';
 import { mkdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { readJson, writeWorkerJson } from './jobs.mjs';
+import { canonicalCheckEnv } from './check-command.mjs';
 import { matchesBaseline, projectFingerprint, verifyProject } from './project-verifier.mjs';
 import { toolExitCode } from './progress.mjs';
 import { engineName } from './engines.mjs';
@@ -20,15 +21,15 @@ export function plannedCheckEvidence(job) {
       if (event.type !== 'tool_use' || !shell.has(part?.tool) || !announced.has(input?.command)) return;
       try {
         const directory = realpathSync(path.resolve(job.workspace, input.workdir ?? input.cwd ?? '.'));
-        seen.set(commandKey(directory, input.command), toolExitCode(part));
+        seen.set(commandKey(directory, input.command, {}), toolExitCode(part));
       } catch { /* An invalid working directory cannot be matched to a managed check. */ }
     },
     get: (key) => seen.has(key) ? { exitCode: seen.get(key) } : undefined,
   };
 }
 
-function commandKey(directory, command) {
-  return JSON.stringify([directory.toLowerCase(), command]);
+function commandKey(directory, command, env) {
+  return JSON.stringify([directory.toLowerCase(), command, canonicalCheckEnv(env)]);
 }
 
 function checkDirectory(job, check) {
@@ -41,12 +42,12 @@ function checkDirectory(job, check) {
   return directory;
 }
 
-function savedCheck(job, workspace, command, reuse, baseline) {
+function savedCheck(job, workspace, command, reuse, baseline, env) {
   if (!reuse) return;
   const inputs = projectFingerprint(job.workspace, reuse.inputs);
   if (!inputs) return;
   const directory = path.resolve(job.directory, '..', '..', 'check-evidence');
-  const identity = [job.workspace, workspace, command, reuse, baseline, process.env.PATH];
+  const identity = [job.workspace, workspace, command, canonicalCheckEnv(env), reuse, baseline, process.env.PATH];
   const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   const filename = path.join(directory, key + '.json');
   const outputs = () => projectFingerprint(job.workspace, reuse.outputs ?? []);
@@ -82,8 +83,8 @@ export async function runPlannedChecks(job, evidence, artifacts, signal, log) {
       const incremental = check.incremental && matchesBaseline(job, check.incremental);
       const command = incremental ? check.incremental.command : check.command;
       mode = incremental ? '增量' : check.incremental ? '完整' : '执行';
-      const key = commandKey(workspace, command);
-      const saved = savedCheck(job, workspace, command, check.reuse, incremental ? check.incremental : undefined);
+      const key = commandKey(workspace, command, check.env);
+      const saved = savedCheck(job, workspace, command, check.reuse, incremental ? check.incremental : undefined, check.env);
       const prior = completed.get(key) ?? saved?.read();
       const observed = evidence.get(key);
       if (prior) {
@@ -100,8 +101,10 @@ export async function runPlannedChecks(job, evidence, artifacts, signal, log) {
         mode = '已执行';
       } else {
         try { saved?.invalidate(); } catch { /* Evidence storage may be unavailable. */ }
-        result = await verifyProject({ ...job, workspace, verifier: { command, timeoutSeconds: check.timeoutSeconds } },
-          artifacts, undefined, signal, (entry) => log({ ...entry, check: check.name, mode }));
+        result = await verifyProject({ ...job, workspace, verifier: {
+          command, timeoutSeconds: check.timeoutSeconds,
+          ...(check.env && Object.keys(check.env).length && { env: check.env }),
+        } }, artifacts, undefined, signal, (entry) => log({ ...entry, check: check.name, mode }));
         if (result.status === 'passed' && !signal.aborted) {
           try { saved?.write(); } catch { /* A successful check is usable without persistence. */ }
         }
@@ -111,7 +114,8 @@ export async function runPlannedChecks(job, evidence, artifacts, signal, log) {
       result = { status: 'unverified', message: '无法完成检查。' + error.message };
     }
     checks.push({ index: checks.length + 1, label: check.name, mode, status: result.status,
-      exitCode: result.exitCode, durationMs: result.durationMs, message: result.message });
+      exitCode: result.exitCode, durationMs: result.durationMs, message: result.message,
+      ...(result.status !== 'passed' && result.output && { output: result.output }) });
   }
   const status = checks.some((check) => check.status === 'failed') ? 'failed'
     : signal.aborted || checks.some((check) => check.status !== 'passed') ? 'unverified' : 'passed';

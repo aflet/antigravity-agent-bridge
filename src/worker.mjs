@@ -1,6 +1,8 @@
 import { executionPrompt } from './delivery-prompt.mjs';
-import { createWriteStream, existsSync, readFileSync } from 'node:fs';
-import { cleanupJob, createScratch, loadJob, writeWorkerJson } from './jobs.mjs';
+import { createWriteStream, existsSync, readFileSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { cleanupJob, createScratch, loadJob, readJson, writeWorkerJson } from './jobs.mjs';
+import { assertSafeCheckCommand } from './check-command.mjs';
 import { evaluateReport } from './outcome.mjs';
 import { commandEvidence } from './acceptance.mjs';
 import { applyProjectVerification, projectCommandEvidence, verifyProject } from './project-verifier.mjs';
@@ -139,16 +141,20 @@ async function run(job) {
         }
       }
       if (managedEvidence && outcome.status === 'done') {
+        outcome.executorSummary = outcome.summary;
         active.verifying = true;
         updateProgress();
         if (existsSync(job.stopRequest)) controller.abort();
         const verification = await runPlannedChecks(job, managedEvidence, outcome.artifacts, controller.signal,
           (record) => log.write(JSON.stringify(record) + '\n'));
         outcome.projectVerification = verification;
-        outcome.summary = [outcome.summary, ...verification.checks.map(plannedCheckSummary)].filter(Boolean).join('\n');
-        if (controller.signal.aborted) outcome.status = 'stopped';
-        else if (verification.status === 'failed') {
+        outcome.summary = [outcome.executorSummary, ...verification.checks.map(plannedCheckSummary)].filter(Boolean).join('\n');
+        if (controller.signal.aborted) {
+          outcome.status = 'stopped';
+          outcome.failurePhase = 'checks';
+        } else if (verification.status === 'failed') {
           outcome.status = 'failed';
+          outcome.failurePhase = 'checks';
           outcome.problem = verification.message;
         }
       }
@@ -169,14 +175,141 @@ async function run(job) {
       startup: activity.state.startup, testBlocked: activity.state.testBlocked }) + '\n');
     cleanupJob(job, active, { afterStop: active.status === 'stopped' });
   }
-  const { status, session, problem, logError, cleanupWarning, artifacts, acceptance, projectVerification } = active;
+  const { status, session, problem, logError, cleanupWarning, artifacts, acceptance, projectVerification,
+    failurePhase, executorSummary } = active;
   writeWorkerJson(job.result, { status, session, summary: active.summary.slice(0, 3200), problem, exitCode: active.exitCode,
+    ...(failurePhase && { failurePhase }),
+    ...(typeof executorSummary === 'string' && { executorSummary: executorSummary.slice(0, 3200) }),
     ...(status === 'stopped' && !active.ready && { cancelledBeforeStart: true }),
     logError, cleanupWarning, artifacts, acceptance, projectVerification, activity: activity.state, finishedAt: Date.now() });
 }
 
+function stripPlannedCheckSummary(summary) {
+  if (typeof summary !== 'string') return '';
+  const lines = summary.replace(/\r\n?/g, '\n').split('\n');
+  const planned = /^(?:\[WARNING\] )?检查 · [^\n]+（(?:增量|完整|执行|复用|已执行)，(?:通过|失败|未核实)(?:，[^\n]*)?）$/;
+  while (lines.length && planned.test(lines.at(-1))) lines.pop();
+  return lines.join('\n').trimEnd();
+}
+
+async function runChecksRerun(jobDirectory) {
+  const job = loadJob(jobDirectory);
+  const requestFile = path.join(job.directory, 'rerun-checks.json');
+  const request = readJson(requestFile);
+  const previousResult = request.previousResult ?? readJson(job.result);
+  const checks = request.checks;
+  for (const check of checks) assertSafeCheckCommand(check.command);
+  const managedChecks = checks.map((check) => ({
+    name: check.name,
+    command: check.command,
+    timeoutSeconds: check.timeoutSeconds ?? 120,
+    ...(check.directory && { directory: check.directory }),
+    ...(check.env && Object.keys(check.env).length && { env: check.env }),
+  }));
+  const executorSummary = typeof previousResult.executorSummary === 'string'
+    ? previousResult.executorSummary : stripPlannedCheckSummary(previousResult.summary);
+  const activityState = previousResult.activity;
+  const controller = new AbortController();
+  let log;
+  let control;
+  let scratchCreated = false;
+  let active = {
+    status: 'starting', ready: true, verifying: true, session: previousResult.session,
+    exitCode: 0, problem: '', summary: previousResult.summary ?? '',
+    artifacts: previousResult.artifacts, activity: activityState,
+  };
+  function persistProgress() {
+    writeWorkerJson(job.progress, {
+      status: active.status, ready: true, workerPid: process.pid, updatedAt: Date.now(),
+      activity: activityState, verifying: true,
+    });
+  }
+  function finalize(status, failurePhase, problem, verification = previousResult.projectVerification) {
+    const updated = {
+      ...previousResult,
+      status,
+      session: previousResult.session,
+      exitCode: 0,
+      artifacts: previousResult.artifacts,
+      activity: activityState,
+      ...(active.cleanupWarning && { cleanupWarning: active.cleanupWarning }),
+      summary: active.summary.slice(0, 3200),
+      executorSummary: executorSummary.slice(0, 3200),
+      problem,
+      projectVerification: verification,
+      rerunChecks: managedChecks,
+      rerunCount: (Number.isInteger(previousResult.rerunCount) ? previousResult.rerunCount : 0) + 1,
+      finishedAt: Date.now(),
+    };
+    delete updated.failurePhase;
+    if (failurePhase) updated.failurePhase = failurePhase;
+    writeWorkerJson(job.result, updated);
+    rmSync(requestFile, { force: true });
+    return updated;
+  }
+  try {
+    if (!(await awaitSlot(job)) || existsSync(job.stopRequest)) {
+      active.status = 'stopped';
+      finalize('stopped', 'checks', '计划检查已停止。');
+      return;
+    }
+    createScratch(job);
+    scratchCreated = true;
+    log = createWriteStream(job.logPath, { flags: 'a' });
+    log.on('error', (error) => { active.logError = error.message; });
+    log.write(JSON.stringify({ type: 'rerun_checks', requestedAt: request.requestedAt, checks: managedChecks.map((check) => check.name) }) + '\n');
+    active.status = 'running';
+    persistProgress();
+    let heartbeat = Date.now();
+    control = setInterval(() => {
+      if (!controller.signal.aborted && existsSync(job.stopRequest)) {
+        active.status = 'stopping';
+        persistProgress();
+        controller.abort();
+      } else if (Date.now() - heartbeat >= 5000) {
+        persistProgress();
+        heartbeat = Date.now();
+      }
+    }, 250);
+    if (existsSync(job.stopRequest)) controller.abort();
+    const verification = await runPlannedChecks({ ...job, managedChecks }, { get: () => undefined },
+      previousResult.artifacts ?? [], controller.signal, (record) => log.write(JSON.stringify(record) + '\n'));
+    active.summary = [executorSummary, ...verification.checks.map(plannedCheckSummary)].filter(Boolean).join('\n');
+    clearInterval(control);
+    control = undefined;
+    log.end(JSON.stringify({ type: 'result', status: controller.signal.aborted ? 'stopped'
+      : verification.status === 'failed' ? 'failed' : verification.status === 'passed' ? 'done' : 'unknown',
+    rerun: true }) + '\n');
+    cleanupJob(job, active, { afterStop: controller.signal.aborted });
+    scratchCreated = false;
+    if (controller.signal.aborted) {
+      finalize('stopped', 'checks', '', verification);
+    } else if (verification.status === 'failed') {
+      finalize('failed', 'checks', verification.message, verification);
+    } else if (verification.status === 'passed') {
+      finalize('done', undefined, '', verification);
+    } else {
+      finalize('unknown', 'checks', verification.message, verification);
+    }
+  } catch (error) {
+    if (control) clearInterval(control);
+    try { log?.end(JSON.stringify({ type: 'result', status: 'failed', problem: error.message, rerun: true }) + '\n'); } catch { /* Ignore log errors. */ }
+    if (scratchCreated) {
+      try { cleanupJob(job, active); } catch { /* Best effort cleanup. */ }
+    }
+    finalize('failed', 'checks', '重新运行检查时发生异常。' + error.message, previousResult.projectVerification);
+  }
+}
+
 if (process.argv[2] === '--claude-hook') {
   try { await claudeHook(); } catch { process.exitCode = 2; }
+} else if (process.argv[2] === '--rerun-checks') {
+  try {
+    await runChecksRerun(process.argv[3]);
+  } catch (error) {
+    console.error('无法重新运行计划检查。', error.message);
+    process.exitCode = 1;
+  }
 } else {
   const job = loadJob(process.argv[2]);
   try {

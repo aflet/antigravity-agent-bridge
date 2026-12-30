@@ -1,6 +1,6 @@
 # Agent Bridge 安装与使用
 
-当前版本 **5.9.2**。
+当前版本 **5.10.0**。
 
 Agent Bridge 是 Google Antigravity 的第三方插件。Antigravity 负责只读分析、项目规划、设计决策和结果审查。OpenCode、DeepSeek Harness 或 Claude Code 按全局、项目或会话设置执行修改、构建、测试和文件交付。
 
@@ -28,6 +28,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 - `incremental` 可提供增量命令、工作区内基线文件 `file` 和已核实的 `sha256`。基线必须由项目维护，并适用于当前目标、配置、工具链和依赖。文件缺失或哈希不符时运行完整命令。原生构建入口可以自行选择安全的增量或全量构建。
 - `reuse.inputs` 可列出确定性检查的完整输入文件，`reuse.outputs` 列出后续需要的产物。路径相对工作区根目录。命令、工作目录、所有指定输入和产物都匹配时，执行器引用先前通过的结果。用于构建时要列出必要产物。涉及网络、设备或隐式环境依赖的检查应实际运行。
 - 「设置 → 项目」可保存项目检查命令和时限。方案明确授权时用 `plan.useProjectCheck`，由本机执行器运行一次。
+- 仅计划检查失败时，可在任务卡中编辑并仅重跑检查，不调用模型。重跑通过后可将修改后的检查设为本项目默认验收命令；检查重跑超时、未确认或停止后，仍可再次重跑。
 
 回传内容包括主要改动路径、检查结论、可取得的退出码与未核实项。任务日志保留工具类别、状态、可用退出码、最终报告和插件检查记录。没有可靠退出码时，不把工具完成当成命令通过。复用检查时状态会注明「复用」，执行增量命令时会注明「增量」。
 
@@ -53,7 +54,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 **从 v5.3.0 或更早版本升级时，请手动安装一次。** GitHub 仓库已改名，旧版更新程序只接受原仓库地址。v5.3.1 起可从新地址联网更新。
 
-首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.9.2.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.9.2**。原有配置和任务记录继续使用。
+首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.10.0.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.10.0**。原有配置和任务记录继续使用。
 
 ### 联网更新
 
@@ -369,7 +370,7 @@ npm test
 agy plugin validate . --strict
 ```
 
-在 Windows 上运行 `npm run package` 会重新构建并测试源码，随后创建临时 ZIP，解压核对文件并对安装包重新运行测试。检测到 `agy` 时还会执行严格校验。通过 `npm run package` 写入项目的上级目录。测试使用临时数据目录、模拟 OpenCode、Harness 和 Claude Code 的 ACP 服务端 及模拟的卡片通信接口，不调用模型。检测到本机 Chrome 或 Edge 时，还会在独立临时配置中检查卡片的深浅色和窄侧栏布局。发布前仍建议在实际客户端验收。
+在 Windows 上运行 `npm run package` 会重新构建并测试源码，随后创建临时 ZIP，解压核对文件并对安装包重新运行测试。检测到 `agy` 时还会执行严格校验。通过 `npm run package` 写入项目的上级目录。测试使用临时数据目录、模拟 OpenCode、Harness 和 Claude Code 的 ACP 服务端 及模拟的卡片通信接口，不调用模型。检测到本机 Chrome 或 Edge 时，还会在独立临时配置中检查卡片的深浅色和窄侧栏布局，包括检查报错详情、检查重跑编辑面板、默认检查保存栏和项目检查目录与环境变量字段。发布前仍建议在实际客户端验收。
 
 直接调用 `opencode_execute_plan` 时，新委托提供唯一 `requestId`，例如随机 UUID。同一工作区的同一编号共用一次执行并返回同一个 `ticket`。用该 `ticket` 调用 `opencode_await_result` 获取完成结果。
 
@@ -385,6 +386,7 @@ agy plugin validate . --strict
 
 ## 版本记录
 
+- **5.10.0** 仅计划检查失败的任务可在卡片中编辑并仅重跑检查，无需调用模型；重跑通过后可一键设为本项目默认验收命令并保留修改。超时、未确认或停止后可再次重跑。重跑保留原产物清单，保存前复验检查命令与目录安全。仅 Antigravity 审查且未创建重试任务的任务可重跑。修正 cmd set 安全检查误报，混合 CLIXML 输出保留全部有效 stderr 信息。
 - **5.9.2** 三个执行器自动为已失效的推理等级选择并保存当前模型可用的最高档，旧档位恢复后不自动切回。
 - **5.9.1** 改进升级中断后的入口重建与版本恢复。引擎更新按钮与自检按钮并排显示。三个执行器在设置中区分已保存和可选的推理等级。
 - **5.9.0** 三个执行器优先使用 npm 全局安装。环境自检可修复命令入口、检查更新并在确认后升级。

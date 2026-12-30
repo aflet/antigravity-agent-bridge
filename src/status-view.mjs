@@ -21,7 +21,7 @@ function resultLine(text, level) {
   return row;
 }
 
-export function resultLines({ engine, status, summary, problem, cleanupWarning, logError, acceptance, reviewOwner, artifacts }) {
+export function resultLines({ engine, status, summary, problem, cleanupWarning, logError, acceptance, reviewOwner, artifacts, projectVerification }) {
   const lines = summary?.split(/\r?\n/).map((line) => {
     const marker = line.match(reportPrefix);
     if (!marker) return resultLine(line);
@@ -35,6 +35,21 @@ export function resultLines({ engine, status, summary, problem, cleanupWarning, 
   }
   const reason = problem || (status !== 'done' && acceptance?.message);
   if (reason) lines.unshift(resultLine(notice(reason), status === 'unknown' ? 'warning' : 'error'));
+  for (const check of projectVerification?.checks ?? []) {
+    if (!check || check.status === 'passed') continue;
+    if (typeof check.output !== 'string' || !check.output.trim()) continue;
+    const details = document.createElement('details');
+    details.className = 'check-output';
+    const summaryNode = document.createElement('summary');
+    const exitCode = Number.isInteger(check.exitCode) ? check.exitCode : projectVerification.exitCode ?? 0;
+    summaryNode.textContent = t('报错详情 · ', 'Error details · ') + (check.label ?? t('项目检查', 'Project check')) +
+      t('（退出码 ' + exitCode + '）', ' (exit code ' + exitCode + ')');
+    const body = document.createElement('pre');
+    body.className = 'check-output-body';
+    body.textContent = check.output;
+    details.append(summaryNode, body);
+    lines.push(details);
+  }
   if (cleanupWarning) lines.push(resultLine(cleanupWarning, 'warning'));
   if (logError) lines.push(resultLine(t('记录写入异常。', 'Log write failed. ') + logError, 'warning'));
   return lines;
@@ -65,8 +80,9 @@ export function createStatusView(chat) {
     retryReviewView.show(panel ? undefined : job, ticket);
     reviewStatus.hidden = Boolean(panel || job.retryOf) || status !== 'done' || job.reviewOwner !== 'antigravity';
     setText(reviewStatus, reviewStatus.hidden ? '' : t('由 Antigravity 在本会话审查', 'Antigravity reviews results in this chat'));
-    const fields = [locale(), status, job.engine, job.summary, job.problem, job.cleanupWarning, job.logError,
-      job.acceptance?.message, job.acceptance?.status, job.reviewOwner, job.artifacts?.join('\n')];
+    const fields = [locale(), status, job.failurePhase, job.engine, job.summary, job.problem, job.cleanupWarning, job.logError,
+      job.acceptance?.message, job.acceptance?.status, job.reviewOwner, job.artifacts?.join('\n'),
+      JSON.stringify(job.projectVerification ?? null)];
     if (!renderedResult || fields.some((value, i) => value !== renderedResult[i])) {
       renderedResult = fields;
       const lines = resultLines(job);

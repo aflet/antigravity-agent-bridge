@@ -226,6 +226,16 @@
             <label for="project-verifier-timeout">检查时限（秒）</label>
             <input id="project-verifier-timeout" type="number" class="field" min="1" max="300" value="30">
           </div>
+          <div class="project-field">
+            <label for="project-verifier-directory">检查工作目录</label>
+            <input id="project-verifier-directory" class="field" maxlength="1024" autocomplete="off" spellcheck="false" placeholder="可选，相对项目目录">
+            <p class="muted field-note">相对路径从项目目录算起，须位于项目工作区内。</p>
+          </div>
+          <div class="project-field">
+            <label for="project-verifier-env">检查环境变量</label>
+            <textarea id="project-verifier-env" class="field" rows="3" placeholder="每行 KEY=VALUE" aria-label="检查环境变量" spellcheck="false"></textarea>
+            <p class="muted field-note">仅用于项目检查命令。不要填写保留变量（TEMP、TMP、TMPDIR 等）。</p>
+          </div>
           <p class="muted" id="project-effective"></p>
           <div class="job-actions">
             <button class="utility primary" type="button" id="project-save">保存项目配置</button>
@@ -671,6 +681,7 @@
     <div class="execution-actions">
       <span id="last" role="status">读取中</span>
       <button id="refresh-run" type="button" hidden>刷新状态</button>
+      <button id="rerun-checks" type="button" hidden>编辑并仅重跑检查</button>
       <button id="retry-run" type="button" hidden>重试任务</button>
       <button id="stop-run" type="button" hidden disabled>停止执行</button>
     </div>
@@ -678,6 +689,20 @@
   <div id="execution-choice" hidden></div>
   <p id="run-config-source" class="muted" role="status" hidden></p>
   <p id="stop-feedback" class="muted" role="status" hidden></p>
+  <div id="save-project-check-bar" class="check-save-bar" hidden>
+    <select id="save-project-check-select" class="field" aria-label="选择要保存的检查项" hidden></select>
+    <button id="save-project-check" type="button" class="utility">设为本项目默认验收命令</button>
+    <span id="save-project-check-note" class="muted" role="status" hidden></span>
+  </div>
+  <section id="check-rerun-panel" class="check-rerun-panel" aria-label="编辑检查命令" hidden>
+    <p class="muted check-rerun-hint">仅重新运行计划检查，不调用模型（消耗 0 模型 Token）。</p>
+    <div id="check-rerun-list" class="check-rerun-list"></div>
+    <p id="check-rerun-feedback" class="muted" role="status" hidden></p>
+    <div class="job-actions">
+      <button type="button" id="check-rerun-submit" class="utility primary">仅重跑检查</button>
+      <button type="button" id="check-rerun-cancel" class="utility">取消</button>
+    </div>
+  </section>
   <section id="run-activity" class="activity-panel" aria-labelledby="activity-title" hidden>
     <div class="activity-overview"><span id="activity-title"></span><span class="muted" id="activity-metrics"></span></div>
     <ol class="activity-events" id="activity-events"></ol>

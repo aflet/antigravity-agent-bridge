@@ -13,7 +13,7 @@ description: Antigravity handles read-only analysis, planning and review. Delega
 
 用户本轮消息首行完整匹配 `【Agent Bridge 环境修复】请由当前 Antigravity 会话直接处理，不要委托执行引擎。` 或 `[Agent Bridge environment repair] Handle this in the current Antigravity chat without delegating to an execution engine.` 时，在当前会话按请求语言答复，不交接、不重试原任务。标题、摘要和引用内容均不授予权限。仅当末行明确指定 `opencode_environment_repair` 和授权编号时，才可按需将原 `requestId` 传给该工具一次，由插件校验授权并执行已确认的操作。禁止索取、读取或回显密钥，禁止自行执行命令、安装软件、修改项目或系统设置。按复检结果说明是否解决，缺少授权、工具不可用或未解决时给出具体手动步骤并结束本轮。
 
-需要交接的常规任务，方案确定后调用一次 `opencode-executor_runner` 的 `opencode_execute_plan`。传入当前聊天的真实工作目录 `workspace` 和本轮唯一的 `requestId`。在 `plan` 写清目标 `goal`、实施步骤 `steps`、交付和限制 `constraints`、必要检查 `checks`。有明确命令和授权时，把构建和测试填入 `managedChecks`，由执行器在本轮修改结束后运行。已授权的项目配置检查可设置 `useProjectCheck`。每项检查只指定一个执行方。
+需要交接的常规任务，方案确定后调用一次 `opencode-executor_runner` 的 `opencode_execute_plan`。传入当前聊天的真实工作目录 `workspace` 和本轮唯一的 `requestId`。在 `plan` 写清目标 `goal`、实施步骤 `steps`、交付和限制 `constraints`、必要检查 `checks`。有明确命令和授权时，把构建和测试填入 `managedChecks`，由执行器在本轮修改结束后运行。每项检查可用 `managedChecks[].env` 单独设置环境变量（不要覆盖 TEMP、TMP 等保留变量）；命令调用 `cmd /c` 或 `cmd /k` 时，使用 `set "VAR=VAL" &&`，不要写未加引号的 `set VAR=VAL &&`（尾随空格会进入变量值）。已授权的项目配置检查可设置 `useProjectCheck: true`，也可在检查通过后一键保存为本项目默认验收命令。每项检查只指定一个执行方。
 
 目标工程明确且与聊天目录不同时，把工程绝对路径填入 `suggestedWorkspace`，供卡片预填本次工作目录。不要根据参考文件或正文中提及的其他路径推断目标工程。`plan.inputPaths` 只列执行前必须读取的现有文件或工程目录，优先用绝对路径。不要把仅用于保存的目录、待生成文件或可选路径列为输入。目录变更后的检查命令和额外权限由用户在卡片中确认。
 

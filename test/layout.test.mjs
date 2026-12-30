@@ -41,6 +41,29 @@ function simulate(html, version, keepOpen) {
   const credentialInfo = { id: 'credential', title: 'Harness 模型凭据', status: 'info',
     message: 'magpie/auto/deepseek-v4.1-flash · 已检测到 Harness 凭据管理服务，无法在本机确认凭据有效性。若模型可以正常执行，则无需处理。',
     guide: '自检不读取托管密钥，也不连接模型。' };
+  const checkJob = {
+    ticket: job.ticket, engine: 'opencode', plan: '检查项目构建并整理运行结果', workspace,
+    status: 'failed', failurePhase: 'checks', exitCode: 0, reviewOwner: 'antigravity',
+    createdAt: Date.now() - 5000, finishedAt: Date.now(), pluginVersion: version,
+    problem: '计划检查存在失败项。',
+    managedChecks: [
+      { name: '构建', command: 'npm.cmd run build', timeoutSeconds: 120, directory: 'sub', env: { MY_FLAG: '1' } },
+      { name: '测试', command: 'npm.cmd test -- --runInBand', timeoutSeconds: 60 },
+    ],
+    projectVerification: {
+      status: 'failed', exitCode: 0, message: '计划检查存在失败项。', checks: [
+        { index: 1, label: '构建', status: 'failed', mode: '执行', exitCode: 3, message: '失败。',
+          output: 'FAILED: build broken\n' + 'workspace\\' + 'verylongsegment'.repeat(12) },
+        { index: 2, label: '测试', status: 'passed', mode: '执行', exitCode: 0 },
+      ],
+    },
+    canRerunChecks: true,
+    saveableChecks: [
+      { index: 1, name: '构建', command: 'npm.cmd run build', timeoutSeconds: 120, directory: 'sub',
+        env: { MY_FLAG: '1' }, alreadyDefault: false },
+      { index: 2, name: '测试', command: 'npm.cmd test -- --runInBand', timeoutSeconds: 60, alreadyDefault: true },
+    ],
+  };
   const data = {
     opencode_switch: { enabled: true, outputDirectory: '', model: 'studio/auto/flash-preview-v1.0#max', pluginVersion: version,
       claudeMaxOutputTokens: 128000, dshMaxOutputTokens: 128000, opencodeMaxOutputTokens: 128000, last: { status: 'done', exitCode: 0 } },
@@ -278,6 +301,11 @@ function simulate(html, version, keepOpen) {
         send({ id: msg.id, result: { content: [], structuredContent: {
           ...job, ticket: retryTicket, retryOf: job.ticket, created: true,
         } } });
+        return;
+      }
+      if (msg.params.name === 'opencode_job_status' && info.failedChecks) {
+        send({ id: msg.id, result: { content: [], structuredContent: {
+          ...checkJob, ticket: job.ticket, language: info.language ?? 'zh-CN' } } });
         return;
       }
       if (msg.params.name === 'opencode_job_status' && info.credentialFailure) {
@@ -620,6 +648,10 @@ function simulate(html, version, keepOpen) {
       if (!byId(el, 'project-dsh-model').selectedOptions[0].textContent.includes('magpie/auto/')) errors.push('project model inheritance');
       verify(el, 'project-dsh-effort');
       verify(el, 'project-dsh-team');
+      verify(el, 'project-verifier-directory');
+      verify(el, 'project-verifier-env');
+      byId(el, 'project-verifier-directory').value = 'sub';
+      byId(el, 'project-verifier-env').value = 'MY_FLAG=1';
       if (!byId(el, 'project-dsh-effort').selectedOptions[0].textContent.includes('Max') ||
           !byId(el, 'project-dsh-team').checked) errors.push('project Harness inheritance');
       byId(el, 'project-dsh-team').click();
@@ -1068,6 +1100,43 @@ function simulate(html, version, keepOpen) {
     confirmRepair(enPanel, 'Install OpenCode CLI', 'Elapsed ');
     await wait();
     verifyRepairFinished(enPanel);
+    const checkPanels = [frame(426, 'dark', true), frame(320, 'light', true), frame(270, 'dark', true)];
+    for (const el of checkPanels) frames.get(el.contentWindow).failedChecks = true;
+    for (let n = 0; n < 40 && !checkPanels.every((el) => byId(el, 'rerun-checks') &&
+        !byId(el, 'rerun-checks').hidden && !byId(el, 'save-project-check-bar').hidden); n++) await wait();
+    for (const el of checkPanels) {
+      verify(el, 'last');
+      if (byId(el, 'last').textContent !== '执行完成 · 检查失败') errors.push('checks label ' + el.width);
+      const output = byId(el, 'run-result').querySelector('.check-output');
+      if (!output) errors.push('missing check output ' + el.width);
+      else {
+        if (output.open) errors.push('check output open by default ' + el.width);
+        output.open = true;
+        verify(el, 'run-result');
+        const body = output.querySelector('.check-output-body');
+        if (!output.open || !body?.getClientRects().length || body.scrollWidth > body.clientWidth) {
+          errors.push('check output layout ' + el.width);
+        }
+      }
+      verify(el, 'save-project-check-bar');
+      verify(el, 'save-project-check-select');
+      verify(el, 'save-project-check');
+      const checkSelect = byId(el, 'save-project-check-select');
+      if (checkSelect.options.length !== 2 || checkSelect.scrollWidth > checkSelect.clientWidth ||
+          byId(el, 'save-project-check').scrollWidth > byId(el, 'save-project-check').clientWidth) {
+        errors.push('check save layout ' + el.width);
+      }
+      checkSelect.value = '1';
+      checkSelect.dispatchEvent(new Event('change'));
+      byId(el, 'rerun-checks').click();
+      verify(el, 'check-rerun-panel');
+      verify(el, 'check-rerun-command-0');
+      verify(el, 'check-rerun-env-0');
+      if (byId(el, 'check-rerun-panel').scrollWidth > byId(el, 'check-rerun-panel').clientWidth ||
+          byId(el, 'check-rerun-submit').scrollWidth > byId(el, 'check-rerun-submit').clientWidth) {
+        errors.push('check rerun layout ' + el.width);
+      }
+    }
     await hostCollapse;
     document.body.dataset.layout = errors.length ? errors.join(', ') : 'passed';
   })().catch((error) => { document.body.dataset.layout = error.message; });

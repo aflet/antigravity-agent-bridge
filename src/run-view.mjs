@@ -14,6 +14,16 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
   const planView = document.getElementById('handoff-plan');
   const planText = document.getElementById('handoff-plan-text');
   const refreshRunButton = document.getElementById('refresh-run');
+  const rerunButton = document.getElementById('rerun-checks');
+  const rerunPanel = document.getElementById('check-rerun-panel');
+  const rerunList = document.getElementById('check-rerun-list');
+  const rerunFeedback = document.getElementById('check-rerun-feedback');
+  const rerunSubmit = document.getElementById('check-rerun-submit');
+  const rerunCancel = document.getElementById('check-rerun-cancel');
+  const saveBar = document.getElementById('save-project-check-bar');
+  const saveSelect = document.getElementById('save-project-check-select');
+  const saveButton = document.getElementById('save-project-check');
+  const saveNote = document.getElementById('save-project-check-note');
   const stopButton = document.getElementById('stop-run');
   const retryButton = document.getElementById('retry-run');
   const retryNote = document.getElementById('retry-note');
@@ -26,6 +36,13 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
   let lastRunJob;
   let successor;
   let retryWithReview = false;
+  let rerunDraft;
+  let rerunDraftTicket;
+  let rerunFields = [];
+  let rerunOpen = false;
+  let saveSelected;
+  let saveBusy = false;
+  let saveFeedback = '';
   const poll = visiblePoll();
   let generation = 0;
 
@@ -38,6 +55,297 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
       runConfigSource.hidden = !label;
       if (label) runConfigSource.dataset.source = job.configSource;
       else delete runConfigSource.dataset.source;
+    }
+  }
+
+  function makeNode(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text) element.textContent = text;
+    return element;
+  }
+
+  function formatEnvText(env) {
+    return Object.entries(env ?? {}).map(([key, value]) => key + '=' + value).join('\n');
+  }
+
+  function parseEnvText(text) {
+    const env = {};
+    const reserved = ['TEMP', 'TMP', 'TMPDIR', 'OPENCODE_TASK_TEMP', 'OPENCODE_VERIFY_ARTIFACTS', 'OPENCODE_VERIFY_OUTPUT_DIRECTORY'];
+    const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) continue;
+      const index = line.indexOf('=');
+      if (index <= 0) throw new Error(t('环境变量格式无效，请按每行 KEY=VALUE 填写。', 'Invalid environment variable. Use one KEY=VALUE pair per line.'));
+      const key = line.slice(0, index).trim();
+      const value = line.slice(index + 1).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.length > 128) {
+        throw new Error(t('环境变量名无效。', 'Invalid environment variable name.'));
+      }
+      if (reserved.some((name) => name.toLowerCase() === key.toLowerCase())) {
+        throw new Error(t('环境变量不能覆盖执行器保留变量。', 'Reserved executor variables cannot be overridden.'));
+      }
+      if (value.length > 4096 || /[\0\r\n]/.test(value)) {
+        throw new Error(t('环境变量值过长或包含无效字符。', 'Environment variable value is too long or contains invalid characters.'));
+      }
+      env[key] = value;
+    }
+    if (Object.keys(env).length > 32) throw new Error(t('检查环境变量最多 32 项。', 'At most 32 check environment variables are supported.'));
+    return env;
+  }
+
+  function renderRerunRows() {
+    if (!Array.isArray(rerunDraft)) {
+      rerunFields = [];
+      rerunList.replaceChildren();
+      return;
+    }
+    rerunFields = [];
+    const rows = rerunDraft.map((item, index) => {
+      const row = makeNode('div', 'check-rerun-item');
+      row.append(makeNode('strong', 'check-rerun-name',
+        item.name || t('检查 ' + (index + 1), 'Check ' + (index + 1))));
+      const commandLabel = makeNode('label', 'muted', t('检查命令', 'Check command'));
+      const command = makeNode('input', 'check-rerun-command');
+      command.type = 'text';
+      command.id = 'check-rerun-command-' + index;
+      command.value = item.command ?? '';
+      command.spellcheck = false;
+      command.placeholder = t('已授权的完整检查命令', 'Authorized full check command');
+      command.setAttribute('aria-label', t('检查命令', 'Check command'));
+      const updateCommand = () => { item.command = command.value; };
+      command.addEventListener('input', updateCommand);
+      command.addEventListener('change', updateCommand);
+      commandLabel.append(command);
+      const directoryLabel = makeNode('label', 'muted', t('检查工作目录', 'Check working folder'));
+      const directory = makeNode('input', 'check-rerun-directory');
+      directory.type = 'text';
+      directory.id = 'check-rerun-directory-' + index;
+      directory.value = item.directory ?? '';
+      directory.spellcheck = false;
+      directory.placeholder = t('可选，相对项目目录', 'Optional, relative to the project folder');
+      directory.setAttribute('aria-label', t('检查工作目录', 'Check working folder'));
+      const updateDirectory = () => { item.directory = directory.value; };
+      directory.addEventListener('input', updateDirectory);
+      directory.addEventListener('change', updateDirectory);
+      directoryLabel.append(directory);
+      const envLabel = makeNode('label', 'muted', t('检查环境变量', 'Check environment variables'));
+      const env = makeNode('textarea', 'check-rerun-env');
+      env.id = 'check-rerun-env-' + index;
+      env.rows = 2;
+      env.value = item.envText ?? '';
+      env.spellcheck = false;
+      env.placeholder = t('每行 KEY=VALUE', 'One KEY=VALUE pair per line');
+      env.setAttribute('aria-label', t('检查环境变量', 'Check environment variables'));
+      const updateEnv = () => { item.envText = env.value; };
+      env.addEventListener('input', updateEnv);
+      env.addEventListener('change', updateEnv);
+      envLabel.append(env);
+      const timeoutLabel = makeNode('label', 'muted', t('检查时限（秒）', 'Timeout (seconds)'));
+      const timeout = makeNode('input', 'check-rerun-timeout');
+      timeout.type = 'number';
+      timeout.id = 'check-rerun-timeout-' + index;
+      timeout.min = '1';
+      timeout.max = '300';
+      timeout.value = String(item.timeoutSeconds ?? '120');
+      timeout.placeholder = '120';
+      timeout.setAttribute('aria-label', t('检查时限（秒）', 'Timeout (seconds)'));
+      const updateTimeout = () => { item.timeoutSeconds = timeout.value; };
+      timeout.addEventListener('input', updateTimeout);
+      timeout.addEventListener('change', updateTimeout);
+      timeoutLabel.append(timeout);
+      row.append(commandLabel, directoryLabel, envLabel, timeoutLabel);
+      rerunFields[index] = { command, directory, env, timeout };
+      return row;
+    });
+    rerunList.replaceChildren(...rows);
+  }
+
+  function syncRerunDraftFromFields() {
+    if (!Array.isArray(rerunDraft) || !rerunFields.length) return;
+    rerunDraft.forEach((item, index) => {
+      const fields = rerunFields[index];
+      if (!fields) return;
+      item.command = fields.command.value;
+      item.directory = fields.directory.value;
+      item.envText = fields.env.value;
+      item.timeoutSeconds = fields.timeout.value;
+    });
+  }
+
+  function buildRerunDraft(job) {
+    const checks = Array.isArray(job?.managedChecks) && job.managedChecks.length ? job.managedChecks : [];
+    if (!checks.length) {
+      const rows = Array.isArray(job?.projectVerification?.checks) ? job.projectVerification.checks : [];
+      return rows.map((row, index) => ({
+        name: row.label || t('检查 ' + (index + 1), 'Check ' + (index + 1)),
+        command: row.command ?? '',
+        directory: row.directory ?? '',
+        envText: formatEnvText(row.env),
+        timeoutSeconds: String(row.timeoutSeconds ?? 120),
+      }));
+    }
+    return checks.map((check, index) => ({
+      name: check.name || t('检查 ' + (index + 1), 'Check ' + (index + 1)),
+      command: check.command ?? '',
+      directory: check.directory ?? '',
+      envText: formatEnvText(check.env),
+      timeoutSeconds: String(check.timeoutSeconds ?? 120),
+    }));
+  }
+
+  function openRerunPanel(job) {
+    const ticket = runTicket ?? job?.ticket;
+    if (!ticket) return;
+    if (!rerunOpen || rerunDraftTicket !== ticket || !Array.isArray(rerunDraft)) {
+      rerunDraftTicket = ticket;
+      rerunDraft = buildRerunDraft(job);
+    }
+    rerunOpen = true;
+    rerunPanel.hidden = false;
+    rerunFeedback.hidden = true;
+    rerunFeedback.textContent = '';
+    rerunSubmit.disabled = false;
+    rerunCancel.disabled = false;
+    setText(rerunSubmit, t('仅重跑检查', 'Rerun checks only'));
+    setText(rerunCancel, t('取消', 'Cancel'));
+    renderRerunRows();
+  }
+
+  function closeRerunPanel(clear = false) {
+    rerunOpen = false;
+    rerunPanel.hidden = true;
+    rerunFeedback.hidden = true;
+    if (clear) {
+      rerunDraft = undefined;
+      rerunDraftTicket = undefined;
+      rerunFields = [];
+      rerunList.replaceChildren();
+    }
+  }
+
+  async function submitRerun() {
+    const ticket = runTicket;
+    if (!rerunOpen || !Array.isArray(rerunDraft) || !ticket || rerunSubmit.disabled) return;
+    syncRerunDraftFromFields();
+    rerunFeedback.hidden = true;
+    rerunFeedback.textContent = '';
+    let checks;
+    try {
+      checks = rerunDraft.map((item, index) => {
+        const command = String(item.command ?? '').trim();
+        if (!command) throw new Error(t('请填写检查命令。', 'Enter a check command.'));
+        const timeoutSeconds = Number(String(item.timeoutSeconds ?? '').trim());
+        if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 300) {
+          throw new Error(t('检查时限须为 1 到 300 秒的整数。', 'Enter a whole number from 1 to 300 seconds.'));
+        }
+        const directory = String(item.directory ?? '').trim();
+        const env = parseEnvText(item.envText);
+        return {
+          name: item.name || t('检查 ' + (index + 1), 'Check ' + (index + 1)),
+          command,
+          timeoutSeconds,
+          ...(directory && { directory }),
+          ...(Object.keys(env).length && { env }),
+        };
+      });
+    } catch (error) {
+      rerunFeedback.textContent = error.message || String(error);
+      rerunFeedback.hidden = false;
+      return;
+    }
+    rerunSubmit.disabled = true;
+    rerunCancel.disabled = true;
+    setText(rerunSubmit, t('正在重新运行…', 'Rerunning…'));
+    try {
+      const updated = await request('opencode_job_rerun_checks', { ticket, checks });
+      if (runTicket !== ticket) return;
+      closeRerunPanel(true);
+      const next = { ...(lastRunJob ?? {}), ...(updated && typeof updated === 'object' ? updated : {}), ticket };
+      lastRunJob = next;
+      showRun(next);
+      scheduleRunRefresh(ticket, next.status);
+    } catch (error) {
+      if (runTicket !== ticket) return;
+      rerunSubmit.disabled = false;
+      rerunCancel.disabled = false;
+      setText(rerunSubmit, t('仅重跑检查', 'Rerun checks only'));
+      rerunFeedback.textContent = error.message || String(error);
+      rerunFeedback.hidden = false;
+    }
+  }
+
+  function renderSaveBar(job) {
+    const list = Array.isArray(job?.saveableChecks) ? job.saveableChecks : [];
+    saveBar.hidden = !list.length;
+    if (!list.length) {
+      saveSelect.hidden = true;
+      saveButton.hidden = false;
+      saveButton.disabled = false;
+      saveNote.hidden = true;
+      saveNote.textContent = '';
+      return;
+    }
+    saveSelect.hidden = list.length < 2;
+    if (list.length > 1) {
+      saveSelect.replaceChildren(...list.map((item, index) => new Option(
+        (item.name || (t('检查 ', 'Check ') + (index + 1))) +
+        (item.alreadyDefault ? ' · ' + t('当前默认', 'Current default') : ''),
+        String(index))));
+      if (!Number.isInteger(saveSelected) || saveSelected < 0 || saveSelected >= list.length) {
+        const first = list.findIndex((item) => !item.alreadyDefault);
+        saveSelected = first >= 0 ? first : 0;
+      }
+      saveSelect.value = String(saveSelected);
+    } else {
+      saveSelected = 0;
+      saveSelect.value = '0';
+    }
+    const position = list.length > 1 ? Number(saveSelect.value) : 0;
+    const item = list[position] ?? list[0];
+    const isDefault = Boolean(item?.alreadyDefault);
+    saveButton.hidden = false;
+    saveButton.disabled = isDefault || saveBusy;
+    setText(saveButton, isDefault
+      ? t('已设为本项目默认验收命令', 'Already set as project default check')
+      : t('设为本项目默认验收命令', 'Set as project default check'));
+    if (saveFeedback) {
+      saveNote.hidden = false;
+      saveNote.textContent = saveFeedback;
+      saveNote.dataset.level = 'error';
+    } else {
+      saveNote.hidden = true;
+      saveNote.textContent = '';
+      saveNote.dataset.level = '';
+    }
+  }
+
+  async function saveProjectCheck() {
+    const ticket = runTicket;
+    const list = Array.isArray(lastRunJob?.saveableChecks) ? lastRunJob.saveableChecks : [];
+    if (!ticket || !list.length || saveButton.hidden || saveButton.disabled) return;
+    const position = list.length > 1 ? Number(saveSelect.value) : 0;
+    const item = list[position] ?? list[0];
+    const checkIndex = Number.isInteger(item?.index) ? item.index - 1 : position;
+    saveBusy = true;
+    saveButton.disabled = true;
+    saveFeedback = '';
+    try {
+      await request('opencode_job_save_project_check', { ticket, checkIndex });
+      if (runTicket !== ticket) return;
+      saveBusy = false;
+      if (Array.isArray(lastRunJob?.saveableChecks)) {
+        lastRunJob.saveableChecks.forEach((entry, idx) => {
+          if (entry && typeof entry === 'object') entry.alreadyDefault = idx === position;
+        });
+      }
+      renderSaveBar(lastRunJob);
+    } catch (error) {
+      if (runTicket !== ticket) return;
+      saveBusy = false;
+      saveFeedback = error.message || String(error);
+      renderSaveBar(lastRunJob);
     }
   }
 
@@ -92,11 +400,23 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
 
   function showRun(job) {
     if (job.language) applyLanguage(job.language);
+    if (rerunDraftTicket && runTicket && rerunDraftTicket !== runTicket) {
+      closeRerunPanel(true);
+      saveSelected = undefined;
+      saveFeedback = '';
+      saveBusy = false;
+    }
     lastRunJob = job;
     showPlan(job);
     showStatus(job, { ticket: runTicket });
     renderChoice(job);
     renderRunConfigSource(job);
+    rerunButton.hidden = !job.canRerunChecks;
+    rerunButton.disabled = false;
+    setText(rerunButton, t('编辑并仅重跑检查', 'Edit and rerun checks only'));
+    if (!job.canRerunChecks && rerunOpen) closeRerunPanel(false);
+    if (!Array.isArray(job.saveableChecks) || !job.saveableChecks.length) saveFeedback = '';
+    renderSaveBar(job);
     successor = job.retryTicket;
     retryWithReview = !successor && job.canRetry && job.reviewOwner === 'antigravity' && chat.supported();
     retryButton.hidden = !job.canRetry && !successor;
@@ -230,6 +550,15 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
 
   stopButton.addEventListener('click', stopRun);
   retryButton.addEventListener('click', () => retryRun());
+  rerunButton.addEventListener('click', () => { if (lastRunJob) openRerunPanel(lastRunJob); });
+  rerunCancel.addEventListener('click', () => closeRerunPanel(true));
+  rerunSubmit.addEventListener('click', () => submitRerun());
+  saveSelect.addEventListener('change', () => {
+    saveSelected = Number(saveSelect.value);
+    saveFeedback = '';
+    if (lastRunJob) renderSaveBar(lastRunJob);
+  });
+  saveButton.addEventListener('click', () => saveProjectCheck());
 
   function preview(input) {
     if (runTicket || runExecution || !Array.isArray(input?.plan?.steps)) return;
@@ -262,12 +591,19 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
     runExecution = undefined;
     successor = undefined;
     retryButton.hidden = retryNote.hidden = true;
+    rerunButton.hidden = true;
+    saveBar.hidden = true;
+    saveNote.hidden = true;
     refreshRunButton.hidden = true;
     refreshRunButton.disabled = false;
     setStopAvailable(false);
     stopFeedback.hidden = true;
     if (!sameRun) {
       closeChoice();
+      closeRerunPanel(true);
+      saveSelected = undefined;
+      saveFeedback = '';
+      saveBusy = false;
       planView.open = false;
       showPlan();
     }
@@ -299,7 +635,17 @@ export function createRunView({ request, chat, status, applyLanguage, currentCon
   }
 
   function relocalize() {
-    if (lastRunJob) renderRunConfigSource(lastRunJob);
+    if (lastRunJob) {
+      renderRunConfigSource(lastRunJob);
+      renderSaveBar(lastRunJob);
+      if (rerunOpen) {
+        setText(rerunSubmit, t('仅重跑检查', 'Rerun checks only'));
+        setText(rerunCancel, t('取消', 'Cancel'));
+        syncRerunDraftFromFields();
+        renderRerunRows();
+      }
+    }
+    if (lastRunJob) setText(rerunButton, t('编辑并仅重跑检查', 'Edit and rerun checks only'));
   }
 
   return { preview, cancel, reset, open, contextChanged, relocalize };

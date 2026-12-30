@@ -4320,3 +4320,147 @@ for (const engine of ['opencode', 'dsh', 'claude']) {
     });
   }
 }
+
+function findClassIn(element, className) {
+  if (element?.className === className) return element;
+  for (const item of element?.items ?? []) {
+    const found = findClassIn(item, className);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+test('仅检查失败卡片展示折叠报错，编辑重跑保留草稿并校验后提交', async () => {
+  let language = 'zh-CN';
+  const rerunCalls = [];
+  const failedChecks = {
+    ticket: 'job', status: 'failed', failurePhase: 'checks', engine: 'opencode',
+    reviewOwner: 'antigravity', exitCode: 0, problem: '计划检查存在失败项。',
+    projectVerification: {
+      status: 'failed', exitCode: 0, message: '计划检查存在失败项。', checks: [
+        { index: 1, label: '构建', status: 'failed', exitCode: 3, message: '失败。', output: 'FAILED: build broken' },
+        { index: 2, label: '测试', status: 'passed', exitCode: 0 },
+      ],
+    },
+    managedChecks: [
+      { name: '构建', command: 'npm.cmd run build', timeoutSeconds: 120 },
+      { name: '测试', command: 'npm.cmd test', timeoutSeconds: 60 },
+    ],
+    canRerunChecks: true,
+  };
+  const ui = card((name, args) => {
+    if (name === 'opencode_job_status') return { ...failedChecks, language };
+    assert.equal(name, 'opencode_job_rerun_checks');
+    rerunCalls.push(JSON.parse(JSON.stringify(args)));
+    return { ...failedChecks, status: 'running', verifying: true, canStop: true, canRerunChecks: false, language };
+  });
+  await ui.open();
+  assert.equal(ui.element('last').textContent, '执行完成 · 检查失败');
+  const details = findClassIn(ui.element('run-result'), 'check-output');
+  assert.ok(details);
+  assert.equal(details.open, undefined);
+  assert.match(textOf(details), /报错详情 · 构建（退出码 3）/);
+  assert.match(textOf(details), /FAILED: build broken/);
+  assert.doesNotMatch(textOf(details), /SHOULD_NOT_SHOW/);
+  assert.equal(ui.element('rerun-checks').hidden, false);
+  await ui.click('rerun-checks');
+  assert.equal(ui.element('check-rerun-panel').hidden, false);
+  const field = (id) => ui.element('check-rerun-list').querySelectorAll().find(el => el.id === id);
+  assert.equal(field('check-rerun-command-0').value, 'npm.cmd run build');
+  assert.equal(field('check-rerun-command-1').value, 'npm.cmd test');
+  field('check-rerun-command-0').value = 'npm.cmd run build --fixed';
+  field('check-rerun-directory-0').value = 'sub';
+  field('check-rerun-env-0').value = 'INVALID_LINE';
+  field('check-rerun-timeout-0').value = '45';
+  await ui.click('check-rerun-submit');
+  assert.match(ui.element('check-rerun-feedback').textContent, /环境变量格式无效/);
+  assert.equal(ui.element('check-rerun-feedback').hidden, false);
+  assert.equal(rerunCalls.length, 0);
+  field('check-rerun-env-0').value = 'MY_FLAG=1';
+  field('check-rerun-timeout-0').value = '0';
+  await ui.click('check-rerun-submit');
+  assert.match(ui.element('check-rerun-feedback').textContent, /1 到 300 秒/);
+  assert.equal(rerunCalls.length, 0);
+  field('check-rerun-timeout-0').value = '45';
+  for (const next of ['en', 'zh-CN']) {
+    language = next;
+    await ui.refresh();
+    await settleUi();
+    const current = (id) => ui.element('check-rerun-list').querySelectorAll().find(el => el.id === id);
+    assert.equal(current('check-rerun-command-0').value, 'npm.cmd run build --fixed');
+    assert.equal(current('check-rerun-directory-0').value, 'sub');
+    assert.equal(current('check-rerun-env-0').value, 'MY_FLAG=1');
+    assert.equal(current('check-rerun-timeout-0').value, '45');
+    assert.equal(ui.element('check-rerun-panel').hidden, false);
+    assert.equal(ui.element('check-rerun-submit').textContent, next === 'en' ? 'Rerun checks only' : '仅重跑检查');
+    assert.equal(ui.element('last').textContent, next === 'en' ? 'Completed · Checks failed' : '执行完成 · 检查失败');
+  }
+  await ui.click('check-rerun-submit');
+  assert.equal(rerunCalls.length, 1);
+  assert.deepEqual(rerunCalls[0], { ticket: 'job', checks: [
+    { name: '构建', command: 'npm.cmd run build --fixed', directory: 'sub', timeoutSeconds: 45, env: { MY_FLAG: '1' } },
+    { name: '测试', command: 'npm.cmd test', timeoutSeconds: 60 },
+  ] });
+  assert.equal(ui.element('check-rerun-panel').hidden, true);
+  assert.equal(ui.element('last').dataset.state, 'running');
+  await ui.teardown();
+});
+
+test('通过后的多项检查可切换保存并刷新默认标记', async () => {
+  const saveCalls = [];
+  const list = [
+    { index: 2, name: '构建', command: 'npm.cmd run build', timeoutSeconds: 120, directory: 'sub',
+      env: { A: '1' }, alreadyDefault: false },
+    { index: 1, name: '测试', command: 'npm.cmd test', timeoutSeconds: 60, alreadyDefault: false },
+  ];
+  const job = {
+    ticket: 'job', status: 'done', engine: 'opencode', reviewOwner: 'antigravity', exitCode: 0,
+    acceptance: { status: 'passed', message: '本机核对 1 项，全部通过。' }, saveableChecks: list,
+  };
+  const ui = card((name, args) => {
+    if (name === 'opencode_job_status') return job;
+    assert.equal(name, 'opencode_job_save_project_check');
+    saveCalls.push(JSON.parse(JSON.stringify(args)));
+    return { ticket: 'job', checkIndex: args.checkIndex };
+  });
+  await ui.open();
+  const bar = ui.element('save-project-check-bar');
+  const select = ui.element('save-project-check-select');
+  const button = ui.element('save-project-check');
+  assert.equal(bar.hidden, false);
+  assert.equal(select.hidden, false);
+  assert.equal(select.items.length, 2);
+  assert.equal(select.items[0].label, '构建');
+  assert.equal(select.items[1].label, '测试');
+  assert.equal(select.value, '0');
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, '设为本项目默认验收命令');
+  await ui.click('save-project-check');
+  await settleUi();
+  assert.deepEqual(saveCalls[0], { ticket: 'job', checkIndex: 1 });
+  assert.equal(list[0].alreadyDefault, true);
+  assert.equal(list[1].alreadyDefault, false);
+  assert.equal(select.value, '0');
+  assert.equal(select.items[0].label, '构建 · 当前默认');
+  assert.equal(select.items[1].label, '测试');
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, '已设为本项目默认验收命令');
+  select.value = '1';
+  select.listeners.change();
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, '设为本项目默认验收命令');
+  await ui.click('save-project-check');
+  await settleUi();
+  assert.deepEqual(saveCalls[1], { ticket: 'job', checkIndex: 0 });
+  assert.equal(list[0].alreadyDefault, false);
+  assert.equal(list[1].alreadyDefault, true);
+  assert.equal(select.value, '1');
+  assert.equal(select.items[0].label, '构建');
+  assert.equal(select.items[1].label, '测试 · 当前默认');
+  assert.equal(button.disabled, true);
+  select.value = '0';
+  select.listeners.change();
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, '设为本项目默认验收命令');
+  await ui.teardown();
+});

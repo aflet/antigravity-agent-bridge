@@ -158,6 +158,8 @@ test('项目草稿的目录、命令、模型、推理等级、团队开关在�
   await get('project-load').listeners.click();
   get('project-output').value = '输出草稿';
   get('project-verifier').value = 'node 检查.js';
+  get('project-verifier-directory').value = '子目录';
+  get('project-verifier-env').value = 'MY_FLAG=1\nOTHER=two';
   get('project-model').value = 'demo/a';
   get('project-model').listeners.change();
   get('project-variant').value = 'max';
@@ -175,6 +177,8 @@ test('项目草稿的目录、命令、模型、推理等级、团队开关在�
     editor.relocalize();
     assert.equal(get('project-output').value, '输出草稿');
     assert.equal(get('project-verifier').value, 'node 检查.js');
+    assert.equal(get('project-verifier-directory').value, '子目录');
+    assert.equal(get('project-verifier-env').value, 'MY_FLAG=1\nOTHER=two');
     assert.equal(get('project-model').value, 'demo/a');
     assert.equal(get('project-variant').value, 'max');
     assert.equal(get('project-name').textContent, '中文模型');

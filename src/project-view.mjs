@@ -14,6 +14,12 @@ const messages = new Map([
   ['模型列表暂不可用，点击「读取」重试。', 'Model list unavailable. Select Load to try again.'],
   ['请先选择项目或输入绝对路径。', 'Select a project or enter an absolute path.'],
   ['检查时限须为 1 到 300 秒的整数。', 'Enter a whole number from 1 to 300 seconds.'],
+  ['环境变量格式无效，请按每行 KEY=VALUE 填写。', 'Invalid environment variable. Use one KEY=VALUE pair per line.'],
+  ['环境变量名无效。', 'Invalid environment variable name.'],
+  ['环境变量不能覆盖执行器保留变量。', 'Reserved executor variables cannot be overridden.'],
+  ['环境变量值过长或包含无效字符。', 'Environment variable value is too long or contains invalid characters.'],
+  ['检查环境变量最多 32 项。', 'At most 32 check environment variables are supported.'],
+  ['检查工作目录不能包含换行或空字符。', 'The check working folder cannot contain line breaks or null characters.'],
   ['最大输出 Token 须为正整数，或留空继承全局。', 'Enter a positive whole number or leave blank to inherit the global limit.'],
   ['输出上限未保存，请重载后重试。', 'Output limit not saved. Reload and try again.'],
   ['正在读取项目…', 'Loading project…'], ['正在保存…', 'Saving…'],
@@ -51,6 +57,8 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
   const output = byId('project-output');
   const verifier = byId('project-verifier');
   const verifierTimeout = byId('project-verifier-timeout');
+  const verifierDirectory = byId('project-verifier-directory');
+  const verifierEnv = byId('project-verifier-env');
   const save = byId('project-save');
   const reset = byId('project-reset');
   const note = byId('project-note');
@@ -104,7 +112,8 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
 
   function setBusy(busy) {
     editing = busy;
-    for (const el of [list, input, load, save, reset, paused, engine, tokens, inherit, verifier, verifierTimeout]) el.disabled = busy;
+    for (const el of [list, input, load, save, reset, paused, engine, tokens, inherit,
+      verifier, verifierTimeout, verifierDirectory, verifierEnv]) el.disabled = busy;
     modelChoice.setDisabled(busy || loading || opencode.hidden);
     harness.display((engine.value || globalEngine) === 'dsh' && !editor.hidden, busy);
     claudeChoice.display(!claude.hidden, busy);
@@ -245,6 +254,35 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
     if (command && (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 300)) {
       return feedback(note, '检查时限须为 1 到 300 秒的整数。', 'error');
     }
+    let verifierExtra = {};
+    if (command) {
+      const directory = verifierDirectory?.value.trim() ?? '';
+      if (/[\0\r\n]/.test(directory)) return feedback(note, '检查工作目录不能包含换行或空字符。', 'error');
+      if (directory) verifierExtra.directory = directory;
+      const env = {};
+      const lines = (verifierEnv?.value ?? '').replace(/\r\n?/g, '\n').split('\n');
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        const index = line.indexOf('=');
+        if (index <= 0) return feedback(note, '环境变量格式无效，请按每行 KEY=VALUE 填写。', 'error');
+        const key = line.slice(0, index).trim();
+        const value = line.slice(index + 1).trim();
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key.length > 128) {
+          return feedback(note, '环境变量名无效。', 'error');
+        }
+        const reserved = ['TEMP', 'TMP', 'TMPDIR', 'OPENCODE_TASK_TEMP', 'OPENCODE_VERIFY_ARTIFACTS', 'OPENCODE_VERIFY_OUTPUT_DIRECTORY'];
+        if (reserved.some((name) => name.toLowerCase() === key.toLowerCase())) {
+          return feedback(note, '环境变量不能覆盖执行器保留变量。', 'error');
+        }
+        if (value.length > 4096 || /[\0\r\n]/.test(value)) {
+          return feedback(note, '环境变量值过长或包含无效字符。', 'error');
+        }
+        env[key] = value;
+      }
+      if (Object.keys(env).length > 32) return feedback(note, '检查环境变量最多 32 项。', 'error');
+      if (Object.keys(env).length) verifierExtra.env = env;
+    }
     const selection = modelChoice.value();
     const { claudeModel, claudeEffort } = claudeChoice.value();
     if (action === 'save' && claudeModel && !isClaudeModel(claudeModel)) {
@@ -264,7 +302,7 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
       ...(correction && effortPatch(correction)),
       ...draftLimits,
       outputDirectory: inherit.checked ? null : output.value.trim(),
-      verifier: command ? { command, timeoutSeconds } : null,
+      verifier: command ? { command, timeoutSeconds, ...verifierExtra } : null,
     } : undefined;
     setBusy(true);
     feedback(note, action === 'read' ? '正在读取项目…' : '正在保存…');
@@ -300,6 +338,9 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
       output.value = state.overrides.outputDirectory ?? '';
       verifier.value = state.overrides.verifier?.command ?? '';
       verifierTimeout.value = String(state.overrides.verifier?.timeoutSeconds ?? 30);
+      verifierDirectory.value = state.overrides.verifier?.directory ?? '';
+      verifierEnv.value = Object.entries(state.overrides.verifier?.env ?? {})
+        .map(([key, value]) => key + '=' + value).join('\n');
       inheritedDirectory = state.global.outputDirectory;
       output.placeholder = (inherit.checked && inheritedDirectory) || 'opencode-output';
       effective = state.effective;

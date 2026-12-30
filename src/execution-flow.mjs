@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { engineIds, engineOptions, engineName } from './engines.mjs';
+import { assertSafeCheckCommand, canonicalCheckEnv, checkEnvSchema } from './check-command.mjs';
 import { executionSelection } from './execution-choice.mjs';
 import { inDeliveryWorkspace, isDeliveryRequestId } from './file-delivery.mjs';
 import { listRules, rememberRule, revokeRule, ruleEffect, withRuleWrite } from './permission-rules.mjs';
@@ -21,6 +22,7 @@ export const managedChecksSchema = z.array(z.object({
   name: z.string().trim().min(1).max(64),
   command: verifierSchema.shape.command.describe('已授权的完整编译或测试命令。'),
   directory: checkPath.optional().describe('检查工作目录，在项目工作区内。默认工作区根目录。'),
+  env: checkEnvSchema.optional().describe('仅用于此项检查的环境变量。不能覆盖 TEMP、TMP 等执行器保留变量。'),
   timeoutSeconds: verifierSchema.shape.timeoutSeconds.default(120),
   incremental: z.object({
     command: verifierSchema.shape.command,
@@ -55,8 +57,11 @@ function outputFor(workspace, config, fileDelivery) {
 
 function commandPreview(task) {
   const checks = task.reviewOwner ? task.managedChecks ?? [] : task.verifier ? [task.verifier] : [];
-  return checks.flatMap(check => [check.command, check.incremental?.command].filter(Boolean).map(command =>
-    ({ command, directory: path.resolve(task.workspace, check.directory || '.') })));
+  return checks.flatMap(check => [check.command, check.incremental?.command].filter(Boolean).map(command => ({
+    command,
+    directory: path.resolve(task.workspace, check.directory || '.'),
+    ...(check.env && Object.keys(check.env).length ? { env: canonicalCheckEnv(check.env) } : {}),
+  })));
 }
 
 export function createExecutionFlow({ dataRoot, settings, tasks, choices, getCards }) {
@@ -281,6 +286,10 @@ export function createExecutionFlow({ dataRoot, settings, tasks, choices, getCar
     if (!config.enabled) return { message: '该项目已暂停委托。请由当前 Antigravity 会话按自身权限执行并验证。' };
     const fileDelivery = isDeliveryRequestId(requestId);
     const outputDirectory = outputFor(absolute, config, fileDelivery);
+    for (const check of managedChecks ?? []) {
+      assertSafeCheckCommand(check.command);
+      if (check.incremental?.command) assertSafeCheckCommand(check.incremental.command);
+    }
     if (useProjectCheck) {
       if (!config.verifier) throw new Error('本项目没有配置检查命令。请提供已授权的检查入口。');
       managedChecks = managedChecksSchema.parse([

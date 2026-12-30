@@ -21,6 +21,9 @@ export function statusLabel(job, labels) {
   if (job.permission) return t('等待权限确认', 'Permission required');
   if (job.status === 'running' && job.verifying) return job.reviewOwner === 'antigravity'
     ? t('计划检查中', 'Checking plan') : t('项目验收中', 'Verifying project');
+  if (job.status === 'failed' && job.failurePhase === 'checks') return t('执行完成 · 检查失败', 'Completed · Checks failed');
+  if (job.status === 'stopped' && job.failurePhase === 'checks') return t('执行完成 · 检查已停止', 'Completed · Checks stopped');
+  if (job.status === 'unknown' && job.failurePhase === 'checks') return t('执行完成 · 检查未确认', 'Completed · Checks unverified');
   if (job.status === 'done' && job.acceptance?.status === 'passed') return t('验收通过', 'Verified');
   if (job.status === 'failed' && job.acceptance?.status === 'failed') return t('验收失败', 'Verification failed');
   if (job.status === 'unknown' && job.acceptance?.status === 'unverified') return t('无法确认', 'Unverified');

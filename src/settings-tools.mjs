@@ -1,6 +1,7 @@
 import { registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { listClaudeModels } from './acp.mjs';
+import { assertSafeCheckCommand } from './check-command.mjs';
 import { listModels, modelCatalog, modelChoices } from './diagnostics.mjs';
 import { listDshModels } from './dsh.mjs';
 import { effortCorrection, effortOptions, effortPatch } from './effort-options.mjs';
@@ -135,6 +136,7 @@ export function registerSettingsTools(server, {
     if (!workspace) throw new Error('请填写项目工作目录。');
     const directory = localDirectory(workspace);
     if (action === 'save' && !overrides) throw new Error('请提供要保存的项目配置。');
+    if (action === 'save' && overrides?.verifier?.command) assertSafeCheckCommand(overrides.verifier.command);
     const settings = action === 'read' ? projects.get(directory)
       : projects.save(directory, action === 'reset' ? null : overrides);
     return respond('项目设置', { structuredContent: settings });

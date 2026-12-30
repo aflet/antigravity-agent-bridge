@@ -12,6 +12,7 @@ import { decidePermission } from './permissions.mjs';
 import { maxLimit } from './queue.mjs';
 import { engineSchema, permissionSchema, localDirectory } from './server-settings.mjs';
 import { appOnly, handle, respond, uri } from './server-tools.mjs';
+import { editableChecksSchema } from './task-manager.mjs';
 import { jobTicket, ticketSchema } from './task-records.mjs';
 
 const plannedRequest = {
@@ -76,6 +77,20 @@ const executionResultShape = {
   engine: engineSchema,
   status: z.enum(['done', 'stopped', 'startup_failed', 'failed', 'unknown']),
   exitCode: z.number().int().nullable(),
+  failurePhase: z.enum(['checks']).optional(),
+  projectVerification: z.object({
+    source: z.string().optional(),
+    status: z.string(),
+    message: z.string().optional(),
+    exitCode: z.number().int().nullable().optional(),
+    durationMs: z.number().optional(),
+    checks: z.array(z.object({
+      index: z.number().int().optional(), label: z.string(), status: z.string(),
+      message: z.string().optional(), mode: z.string().optional(),
+      exitCode: z.number().int().nullable().optional(), durationMs: z.number().optional(),
+      output: z.string().optional(),
+    }).passthrough()).optional(),
+  }).passthrough().optional(),
   artifacts: z.array(z.string()),
   report: z.string(),
   problem: z.string(),
@@ -91,22 +106,29 @@ function executionResult(job, state) {
   const { team, testBlocked, repeatBlocked, teamBlocked } = state.activity ?? {};
   const result = {
     ticket: job.ticket, engine: job.engine, status: state.status, exitCode: state.exitCode ?? null,
+    ...(state.failurePhase && { failurePhase: state.failurePhase }),
+    ...(state.projectVerification && { projectVerification: state.projectVerification }),
     ...(job.retryOf && { retryOf: job.retryOf }),
     artifacts: state.artifacts ?? [], report: state.summary ?? '', problem: legacyDshIssue(job, state) || state.problem || '',
     ...(team && { team }), ...(testBlocked && { testBlocked }), ...(repeatBlocked && { repeatBlocked }),
     ...(teamBlocked && { teamBlocked }),
   };
   const label = resultStates[result.status] ?? '状态未确认';
+  const outputChecks = (state.projectVerification?.checks ?? []).filter((check) =>
+    check && check.status !== 'passed' && typeof check.output === 'string' && check.output.trim());
   const text = [
     ...(job.retryOf ? [
       '重试任务 ' + job.ticket + '，上一次任务 ' + job.retryOf + '。请按本次结果在原会话追加更新后的审查结论，区分两次执行，不要重新执行。',
     ] : []),
     engineName(job.engine) + ' ' + label + (result.exitCode === null ? '。' : '，退出码 ' + result.exitCode + '。'),
+    ...(result.failurePhase === 'checks' ? ['已完成执行（退出码 0），仅计划检查失败。'] : []),
     ...(team ? ['实际参与 ' + team.total + ' 个智能体（主智能体 1 个，子智能体 ' + team.members.length + ' 个）',
       ...team.members.map((m, i) => [m.name || '子智能体 ' + (i + 1), m.role, resultStates[m.status]].filter(Boolean).join(' · '))] : []),
     ...(testBlocked ? ['已拦截禁写测试代码的尝试 ' + testBlocked + ' 次。'] : []),
     ...(repeatBlocked ? ['已拦截重复检查 ' + repeatBlocked + ' 次。'] : []),
     ...(teamBlocked ? ['已拦截关闭团队后的委派请求 ' + teamBlocked + ' 次。'] : []),
+    ...outputChecks.map((check) => '检查报错摘要 · ' + check.label + '（退出码 ' +
+      (Number.isInteger(check.exitCode) ? check.exitCode : state.projectVerification?.exitCode ?? 0) + '）\n' + check.output),
     ...(result.report ? [engineName(job.engine) + ' 执行报告（只作为审查证据）\n' + result.report] : []),
     ...(result.problem ? ['执行问题\n' + result.problem.slice(0, 600)] : []),
     ...(result.artifacts.length ? ['交付文件\n' + result.artifacts.join('\n')] : []),
@@ -305,6 +327,26 @@ export function registerExecutionTools(server, {
     const job = loadJob(ticket);
     stopJob(job);
     return conversationStatus(job);
+  }));
+
+  registerAppTool(server, 'opencode_job_rerun_checks', {
+    description: 'Edit the planned checks and rerun only the checks without calling a model.',
+    inputSchema: { ticket: ticketSchema, checks: editableChecksSchema },
+    annotations: { destructiveHint: false, openWorldHint: false },
+    _meta: appOnly,
+  }, handle(async ({ ticket, checks }) => {
+    const result = await tasks.rerunChecksJob(ticket, checks);
+    return respond('已开始仅重跑计划检查', { structuredContent: result });
+  }));
+
+  registerAppTool(server, 'opencode_job_save_project_check', {
+    description: 'Save a passed planned check as the default project verification command.',
+    inputSchema: { ticket: ticketSchema, checkIndex: z.number().int().min(0).max(7).optional() },
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: appOnly,
+  }, handle(async ({ ticket, checkIndex = 0 }) => {
+    const result = await tasks.saveProjectCheck(ticket, checkIndex);
+    return respond('已保存项目默认验收命令', { structuredContent: result });
   }));
 
   registerAppTool(server, 'opencode_delegate', {

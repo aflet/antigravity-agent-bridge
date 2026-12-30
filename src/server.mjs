@@ -42,7 +42,7 @@ const { version } = serverInfo;
 const settings = createServerSettings(dataRoot);
 const { uiLanguage, conversations } = settings;
 const getCards = () => cards;
-const tasks = createTaskManager({ dataRoot, jobsRoot, version, conversations, getCards, uiLanguage });
+const tasks = createTaskManager({ dataRoot, jobsRoot, version, conversations, getCards, uiLanguage, projects: settings.projects });
 const flow = createExecutionFlow({ dataRoot, settings, tasks, choices, getCards });
 
 function requirePanel(panel) {

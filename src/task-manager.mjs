@@ -1,22 +1,97 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync, watch, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { opendir } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { assertSafeCheckCommand, canonicalCheckEnv, checkEnvSchema } from './check-command.mjs';
 import { legacyDshIssue } from './dsh-errors.mjs';
 import { engineIds, engineName, engineOptions } from './engines.mjs';
-import { cleanupJob, processIsRunning, readJson, writeJson } from './jobs.mjs';
+import { cleanupJob, processIsRunning, readJson, writeJson, writeWorkerJson } from './jobs.mjs';
 import { historyPage } from './maintenance.mjs';
+import { forbidsTestCode } from './no-test-code.mjs';
 import { pendingPermission } from './permissions.mjs';
-import { concurrency, liveTasks, saveConcurrency } from './queue.mjs';
-import { uuidPattern } from './server-settings.mjs';
+import { concurrency, liveTasks, saveConcurrency, withProcessLock } from './queue.mjs';
+import { uuidPattern, verifierSchema } from './server-settings.mjs';
 import { configSourceOf, createTaskRecords, handoffPlan, planForDisplay, retryTicket, ticketSchema } from './task-records.mjs';
+import { updateLocked } from './updates.mjs';
+import { writesTestCode } from '../skills/opencode-execute/guard/test-writes.mjs';
 
 export const worker = fileURLToPath(new URL('./worker.mjs', import.meta.url));
 const workerLease = 30_000;
+const editableDirectory = z.string().trim().min(1).max(1024)
+  .refine((value) => !/[\0\r\n]/.test(value), '请输入有效的检查工作目录。');
+export const editableChecksSchema = z.array(z.object({
+  name: z.string().trim().min(1).max(64).optional(),
+  command: verifierSchema.shape.command,
+  directory: editableDirectory.optional(),
+  env: checkEnvSchema.optional(),
+  timeoutSeconds: verifierSchema.shape.timeoutSeconds.default(120),
+}).strict()).min(1).max(8);
+
+export function isChecksOnlyFailure(job, state) {
+  if (!state || typeof state !== 'object') return false;
+  if (state.failurePhase === 'checks') return true;
+  if (state.exitCode !== 0) return false;
+  if (state.status === 'failed' && state.projectVerification?.status === 'failed') return true;
+  if (state.status === 'stopped' && state.projectVerification?.status === 'unverified' &&
+      /计划检查已停止/.test(state.projectVerification.message ?? '')) return true;
+  return false;
+}
+
+export function effectiveManagedChecks(job, state) {
+  if (Array.isArray(state?.rerunChecks) && state.rerunChecks.length) return state.rerunChecks;
+  return Array.isArray(job?.managedChecks) ? job.managedChecks : [];
+}
+
+function rerunFile(job) {
+  return path.join(job.directory, 'rerun-checks.json');
+}
+
+function sameVerifier(a, b) {
+  if (!a || !b) return false;
+  return a.command === b.command && (a.timeoutSeconds ?? 120) === (b.timeoutSeconds ?? 120) &&
+    (a.directory ?? '') === (b.directory ?? '') &&
+    JSON.stringify(canonicalCheckEnv(a.env)) === JSON.stringify(canonicalCheckEnv(b.env));
+}
 
 function readState(job) {
+  const rerunPath = rerunFile(job);
+  if (existsSync(rerunPath)) {
+    let request;
+    try { request = readJson(rerunPath); } catch { request = null; }
+    let progress = null;
+    try { if (existsSync(job.progress)) progress = readJson(job.progress); } catch { progress = null; }
+    let existing = null;
+    try { if (existsSync(job.result)) existing = readJson(job.result); } catch { existing = null; }
+    if (request && existing && Number.isFinite(request.requestedAt) &&
+        Number.isFinite(existing.finishedAt) && existing.finishedAt >= request.requestedAt) {
+      try { rmSync(rerunPath, { force: true }); } catch { /* Recovery will retry next time. */ }
+      return existing;
+    }
+    if (progress?.workerPid && processIsRunning(progress.workerPid)) {
+      if (Date.now() - progress.updatedAt > workerLease) {
+        return { ...progress, status: 'unknown', problem: '执行进程暂时没有响应，请稍后刷新。', retry: true };
+      }
+      return existsSync(job.stopRequest) ? { ...progress, status: 'stopping' } : progress;
+    }
+    if (request && Number.isFinite(request.requestedAt) &&
+        progress?.updatedAt >= request.requestedAt && !progress?.workerPid &&
+        Date.now() - request.requestedAt < workerLease) {
+      return { ...progress, status: progress.status === 'queued' ? 'queued' : 'starting',
+        ready: true, verifying: true, activity: progress.activity ?? request.previousResult?.activity };
+    }
+    if (request?.previousResult) {
+      const restored = { ...request.previousResult };
+      try { cleanupJob(job, restored); } catch { /* Best effort cleanup. */ }
+      try { writeJson(job.result, restored); } catch { /* Keep the previous result file. */ }
+      try { rmSync(rerunPath, { force: true }); } catch { /* Recovery will retry next time. */ }
+      return restored;
+    }
+    try { rmSync(rerunPath, { force: true }); } catch { /* Ignore a damaged marker. */ }
+  }
   if (existsSync(job.result)) return readJson(job.result);
   const progress = existsSync(job.progress) ? readJson(job.progress) : null;
   if (progress?.workerPid && processIsRunning(progress.workerPid)) {
@@ -45,14 +120,15 @@ function readState(job) {
   return interrupted;
 }
 
-export function createTaskManager({ dataRoot, jobsRoot, version, conversations, getCards, uiLanguage }) {
+export function createTaskManager({ dataRoot, jobsRoot, version, conversations, getCards, uiLanguage, projects }) {
   const { createJob, loadJob, latestJob } = createTaskRecords({ dataRoot, jobsRoot, version });
 
   async function recoverInterruptedJobs() {
     if (!existsSync(jobsRoot)) return;
     for await (const entry of await opendir(jobsRoot)) {
       if (!entry.isDirectory() || !ticketSchema.safeParse(entry.name).success) continue;
-      if (existsSync(path.join(jobsRoot, entry.name, 'result.json'))) continue;
+      const folder = path.join(jobsRoot, entry.name);
+      if (existsSync(path.join(folder, 'result.json')) && !existsSync(path.join(folder, 'rerun-checks.json'))) continue;
       try { readState(loadJob(entry.name)); } catch { /* A partial record cannot block other jobs. */ }
     }
   }
@@ -72,9 +148,46 @@ export function createTaskManager({ dataRoot, jobsRoot, version, conversations, 
     return { conversationId: id, conversationTitle: title || id };
   }
 
+  function projectVerifier(job) {
+    if (!projects) return undefined;
+    try { return projects.get(job.workspace)?.effective?.verifier; } catch { return undefined; }
+  }
+
+  function saveableChecksFor(job, state) {
+    if (state.status !== 'done' || state.projectVerification?.status !== 'passed') return undefined;
+    const managed = effectiveManagedChecks(job, state);
+    if (!managed.length) return undefined;
+    const current = projectVerifier(job);
+    const rows = Array.isArray(state.projectVerification.checks) ? state.projectVerification.checks : [];
+    const saveable = [];
+    for (const [position, row] of rows.entries()) {
+      if (!row || row.status !== 'passed') continue;
+      const offset = Number.isInteger(row.index) ? row.index - 1 : position;
+      const check = managed[offset] ?? managed.find((entry) => entry.name === row.label);
+      if (!check?.command) continue;
+      const verifier = {
+        command: check.command,
+        timeoutSeconds: check.timeoutSeconds ?? 120,
+        ...(check.directory && { directory: check.directory }),
+        ...(check.env && Object.keys(check.env).length && { env: canonicalCheckEnv(check.env) }),
+      };
+      saveable.push({
+        index: row.index ?? offset + 1,
+        name: check.name ?? row.label,
+        command: verifier.command,
+        ...(verifier.directory && { directory: verifier.directory }),
+        ...(verifier.env && { env: verifier.env }),
+        timeoutSeconds: verifier.timeoutSeconds,
+        alreadyDefault: sameVerifier(verifier, current),
+      });
+    }
+    return saveable.length ? saveable : undefined;
+  }
+
   function jobStatus(job, { includeResult = false } = {}) {
     const state = readState(job);
-    const update = { engine: job.engine, status: state.status, exitCode: state.exitCode ?? null };
+    const update = { engine: job.engine, status: state.status, exitCode: state.exitCode ?? null,
+      ...(state.failurePhase && { failurePhase: state.failurePhase }) };
     if (state.acceptance) {
       const { status, message } = state.acceptance;
       update.acceptance = includeResult ? state.acceptance : { status, message };
@@ -92,6 +205,15 @@ export function createTaskManager({ dataRoot, jobsRoot, version, conversations, 
     if (job.reviewOwner) update.reviewOwner = job.reviewOwner;
     if (state.verifying) update.verifying = true;
     if (state.projectVerification) update.projectVerification = state.projectVerification;
+    const managedChecks = effectiveManagedChecks(job, state);
+    if (managedChecks.length) update.managedChecks = managedChecks;
+    if (isChecksOnlyFailure(job, state) && managedChecks.length &&
+        job.reviewOwner === 'antigravity' &&
+        !existsSync(path.join(jobsRoot, retryTicket(job.ticket), 'task.json'))) {
+      update.canRerunChecks = true;
+    }
+    const saveableChecks = saveableChecksFor(job, state);
+    if (saveableChecks) update.saveableChecks = saveableChecks;
     if (job.createdAt) update.createdAt = job.createdAt;
     if (job.pluginVersion) update.pluginVersion = job.pluginVersion;
     if (state.cleanupWarning) update.cleanupWarning = state.cleanupWarning;
@@ -283,6 +405,124 @@ export function createTaskManager({ dataRoot, jobsRoot, version, conversations, 
     return true;
   }
 
+  async function rerunChecksJob(ticket, checks) {
+    const job = loadJob(ticket);
+    const lockName = '\\\\.\\pipe\\opencode-executor-rerun-' +
+      createHash('sha256').update(path.resolve(job.directory).toLowerCase()).digest('hex').slice(0, 24);
+    const result = await withProcessLock(lockName, async () => {
+      const marker = rerunFile(job);
+      if (existsSync(marker)) throw new Error('该任务的计划检查正在重新运行，请稍后刷新。');
+      if (updateLocked(dataRoot)) throw new Error('正在安装 Agent Bridge 更新，请稍后再试。');
+      if (job.reviewOwner !== 'antigravity') {
+        throw new Error('只能对 Antigravity 审查的任务重新运行检查。');
+      }
+      if (existsSync(path.join(jobsRoot, retryTicket(job.ticket), 'task.json'))) {
+        throw new Error('该任务已创建重试任务，不能再重新运行检查。');
+      }
+      if (!existsSync(job.result)) throw new Error('任务尚未完成，不能重新运行检查。');
+      const previousResult = readJson(job.result);
+      if (!isChecksOnlyFailure(job, previousResult)) {
+        throw new Error('只能对仅计划检查失败的任务重新运行检查。');
+      }
+      const currentChecks = effectiveManagedChecks(job, previousResult);
+      if (!currentChecks.length) throw new Error('找不到可重新运行的检查项。');
+      const parsed = editableChecksSchema.parse(checks);
+      const normalized = parsed.map((check, index) => ({
+        name: check.name ?? currentChecks[index]?.name ?? ('检查 ' + (index + 1)),
+        command: check.command,
+        timeoutSeconds: check.timeoutSeconds ?? 120,
+        ...(check.directory && { directory: check.directory }),
+        ...(check.env && Object.keys(check.env).length && { env: check.env }),
+      }));
+      for (const check of normalized) {
+        assertSafeCheckCommand(check.command);
+        if (check.directory) {
+          let root;
+          let directory;
+          try {
+            root = realpathSync(job.workspace);
+            directory = realpathSync(path.resolve(job.workspace, check.directory));
+          } catch {
+            throw new Error('检查工作目录不存在或无法读取。');
+          }
+          const relative = path.relative(root, directory);
+          if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+            throw new Error('检查目录须位于项目工作区内。');
+          }
+          if (!statSync(directory).isDirectory()) throw new Error('检查工作目录不是有效目录。');
+        }
+      }
+      const noTestCode = job.noTestCode ?? forbidsTestCode(typeof job.plan === 'string' ? job.plan : '');
+      if (noTestCode && normalized.some((check) => writesTestCode('shell', check, job.scratch))) {
+        throw new Error('检查命令包含禁写的测试代码，请改用现有检查入口。');
+      }
+      const requestedAt = Date.now();
+      rmSync(job.stopRequest, { force: true });
+      writeJson(marker, { checks: normalized, previousResult, requestedAt });
+      writeWorkerJson(job.progress, {
+        status: 'starting', ready: true, verifying: true, workerPid: 0, updatedAt: requestedAt,
+        activity: previousResult.activity,
+      });
+      try {
+        const proc = spawn(process.execPath, [worker, '--rerun-checks', job.directory], {
+          detached: true, windowsHide: true, stdio: 'ignore',
+        });
+        proc.once('error', () => {
+          try { if (existsSync(marker)) writeJson(job.result, previousResult); } catch { /* Best effort rollback. */ }
+          try { rmSync(marker, { force: true }); } catch { /* Best effort rollback. */ }
+        });
+        proc.unref();
+      } catch (error) {
+        try { rmSync(marker, { force: true }); } catch { /* Best effort rollback. */ }
+        throw error;
+      }
+      return { ticket, ...jobStatus(job, { includeResult: true }) };
+    });
+    if (result === undefined) throw new Error('该任务的计划检查正在重新运行，请稍后刷新。');
+    return result;
+  }
+
+  async function saveProjectCheck(ticket, checkIndex = 0) {
+    const job = loadJob(ticket);
+    const state = readState(job);
+    if (state.status !== 'done' || state.projectVerification?.status !== 'passed') {
+      throw new Error('只能保存已通过验收的任务检查命令。');
+    }
+    if (!projects) throw new Error('无法读取项目配置。');
+    if (!Number.isInteger(checkIndex) || checkIndex < 0) throw new Error('检查项编号无效。');
+    const managed = effectiveManagedChecks(job, state);
+    const check = managed[checkIndex];
+    if (!check?.command) throw new Error('找不到指定的检查项。');
+    assertSafeCheckCommand(check.command);
+    if (check.directory) {
+      let root;
+      let directory;
+      try {
+        root = realpathSync(job.workspace);
+        directory = realpathSync(path.resolve(job.workspace, check.directory));
+      } catch {
+        throw new Error('检查工作目录不存在或无法读取。');
+      }
+      const relative = path.relative(root, directory);
+      if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+        throw new Error('检查目录须位于项目工作区内。');
+      }
+      if (!statSync(directory).isDirectory()) throw new Error('检查工作目录不是有效目录。');
+    }
+    const rows = Array.isArray(state.projectVerification.checks) ? state.projectVerification.checks : [];
+    const row = rows.find((entry) => entry?.index === checkIndex + 1) ?? rows[checkIndex];
+    if (!row || row.status !== 'passed') throw new Error('只能保存实际通过的检查项。');
+    const verifier = {
+      command: check.command,
+      timeoutSeconds: check.timeoutSeconds ?? 120,
+      ...(check.directory && { directory: check.directory }),
+      ...(check.env && Object.keys(check.env).length && { env: canonicalCheckEnv(check.env) }),
+    };
+    const current = projects.get(job.workspace);
+    const saved = projects.save(job.workspace, { ...current.overrides, verifier });
+    return { ticket, checkIndex, verifier, alreadyDefault: sameVerifier(verifier, current.effective.verifier), project: saved };
+  }
+
   function waitForExecution(job, signal) {
     return new Promise((resolve, reject) => {
       let watcher;
@@ -323,5 +563,6 @@ export function createTaskManager({ dataRoot, jobsRoot, version, conversations, 
     createJob, loadJob, readState, recoverInterruptedJobs, recentStatus,
     startWorker, confirmHandoff, waitForExecution, stopJob, syncPermissionCard,
     conversationStatus, historyItem, listTasks, stopTasks, history,
+    jobStatus, rerunChecksJob, saveProjectCheck,
   };
 }

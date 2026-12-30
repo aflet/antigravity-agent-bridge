@@ -239,7 +239,10 @@ export function runAccess(choice, binding, request, valid, change, draw, decline
     commands.hidden = !current.commands?.length;
     if (current.commands?.length) {
       commands.append(node('strong', '', t('本机检查命令', 'Local checks')));
-      for (const check of current.commands) commands.append(node('code', '', check.directory + '\n' + check.command));
+      for (const check of current.commands) {
+        const envLines = Object.entries(check.env ?? {}).map(([key, value]) => key + '=' + value);
+        commands.append(node('code', '', [check.directory + '\n' + check.command, ...envLines].join('\n')));
+      }
       if (current.checkApproval) {
         const label = node('label', 'scope-item');
         approval.checked = false;

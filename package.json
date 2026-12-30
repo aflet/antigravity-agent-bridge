@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge",
-  "version": "5.9.2",
+  "version": "5.10.0",
   "private": true,
   "license": "MIT",
   "type": "module",

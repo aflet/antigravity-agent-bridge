@@ -65,7 +65,7 @@ export function liveTasks(dataRoot) {
     const marker = path.join(root, file);
     const directory = path.join(dataRoot, 'jobs', ticket);
     try {
-      if (existsSync(path.join(directory, 'result.json'))) continue;
+      if (existsSync(path.join(directory, 'result.json')) && !existsSync(path.join(directory, 'rerun-checks.json'))) continue;
       let entry;
       try {
         entry = readJson(marker);

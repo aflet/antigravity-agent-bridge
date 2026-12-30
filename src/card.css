@@ -694,3 +694,57 @@ body[data-view="session-config"] #status-view { display: none !important; }
     #conversation-settings #conversation-engine .engine-option { font-size: 11px; }
   .preset-panel { padding-inline: 8px; }
 }
+
+/* Check failure excerpts, rerun editor and project default actions */
+textarea.field {
+  width: 100%; min-width: 0; max-width: 100%; min-height: 36px;
+  font: inherit; color: inherit; border: 1px solid var(--outline); border-radius: var(--radius);
+  background: var(--surface); padding: 6px 8px; resize: vertical; overflow-wrap: anywhere;
+}
+.check-output {
+  margin-top: 6px; padding: 6px 9px; max-width: 100%; min-width: 0;
+  border: 1px solid var(--hairline); border-radius: var(--radius);
+  background: var(--surface); overflow-wrap: anywhere;
+}
+.check-output > summary {
+  color: var(--error); font-size: 12px; font-weight: 600;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.check-output-body {
+  margin: 6px 0 0; padding: 8px 9px; max-width: 100%; max-height: 16rem;
+  border-radius: 8px; background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink); font: 11.5px/1.5 var(--font-mono, "Cascadia Mono", Consolas, monospace);
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  overflow-y: auto; overflow-x: hidden;
+}
+.check-save-bar, .check-rerun-panel {
+  min-width: 0; max-width: 100%; margin: 8px 0; padding: 10px 11px;
+  border: 1px solid var(--hairline); border-radius: var(--radius);
+  background: var(--surface); overflow-wrap: anywhere;
+}
+.check-save-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.check-save-bar select { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+.check-save-bar button { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#rerun-checks, #save-project-check { overflow-wrap: anywhere; white-space: normal; }
+.check-rerun-hint { margin: 0 0 8px; }
+.check-rerun-list { min-width: 0; }
+.check-rerun-item {
+  display: grid; gap: 7px; padding: 9px 0; min-width: 0;
+  border-top: 1px solid var(--hairline);
+}
+.check-rerun-item:first-child { border-top: 0; padding-top: 0; }
+.check-rerun-name { min-width: 0; overflow-wrap: anywhere; }
+.check-rerun-item label { display: grid; gap: 4px; min-width: 0; font-weight: 500; }
+.check-rerun-item input, .check-rerun-item textarea {
+  width: 100%; min-width: 0; max-width: 100%; font: inherit; color: inherit;
+}
+.check-rerun-item textarea {
+  min-height: 52px; padding: 6px 8px; border: 1px solid var(--outline); border-radius: var(--radius);
+  background: var(--surface); resize: vertical; overflow-wrap: anywhere; word-break: break-word;
+}
+.check-rerun-panel .job-actions { margin-top: 8px; }
+.check-rerun-panel .job-actions button { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 320px) {
+  .check-save-bar, .check-rerun-panel { padding-inline: 8px; }
+  .check-save-bar button, .check-save-bar select { flex-basis: 100%; width: 100%; }
+}
