@@ -1,5 +1,6 @@
 import { claudeEfforts, isClaudeModel } from './engines.mjs';
 import { effortOptions, recommendEffort } from './effort-options.mjs';
+import { effortAdvice, effortPlaceholder } from './effort-view.mjs';
 import { t } from './i18n.mjs';
 
 const manual = ':custom';
@@ -95,37 +96,36 @@ export function claudePicker(scope, request, onChange) {
     const active = choice ?? inherited.claudeEffort;
     const previous = active && active !== 'default' ? active : switchedFrom;
     const next = recommendEffort(available, previous);
+    const needsChoice = recommendEffort(available, active) !== active;
     const suggested = previous !== next ? next : '';
     let message = '';
     if (pending) message = t('正在读取 Claude Code 模型和推理等级…', 'Loading Claude Code models and effort levels…');
     else if (failed) message = t('无法读取模型。请检查 Claude Code 和 ACP 适配器后刷新。', 'Check Claude Code and the ACP adapter, then refresh.');
-    else if (available && previous !== next) {
-      message = t('当前模型不支持 ', 'This model does not support ') + level(previous) +
-        t('，建议选择 ', '. Recommended: ') + (level(next) || t('模型默认', 'Model default')) + t('。', '.');
+    else if (needsChoice) {
+      message = effortAdvice(level(active), level(next) || t('模型默认', 'Model default'), !choice);
+    } else if (available && previous !== next) {
+      message = t('当前模型未列出 ', 'This model does not list ') + level(previous) +
+        t('，建议选择 ', '. We recommend ') + (level(next) || t('模型默认', 'Model default')) + t('。', '.');
     } else if (available && !levels.size) {
       message = t('当前模型未提供可选的推理等级。', 'This model offers no effort levels.');
     }
-    if (level(choice)) levels.add(choice);
+    if (!available && level(choice)) levels.add(choice);
     const base = t('模型默认', 'Model default');
     const currentLevel = catalog?.currentEffort;
-    const defaultLabel = currentLevel ? base + ' · ' + level(currentLevel) : base;
+    const defaultLabel = levels.has(currentLevel) ? base + ' · ' + level(currentLevel) : base;
     const effortItems = [];
-    if (scoped) {
+    if (needsChoice) effortItems.push(effortPlaceholder('@choose'));
+    if (scoped && recommendEffort(available, inherited.claudeEffort) === inherited.claudeEffort) {
       const follow = new Option(inheritPrefix() + (level(inherited.claudeEffort) || defaultLabel), '');
-      follow.disabled = recommendEffort(available, inherited.claudeEffort) !== inherited.claudeEffort;
       effortItems.push(follow);
     }
     effortItems.push(new Option(defaultLabel, scoped ? 'default' : ''));
     for (const id of levels) {
-      const unavailable = available && !available.includes(id);
-      const hint = unavailable ? t(' · 已保存，未列出', ' · Saved but unavailable')
-        : id === suggested ? t(' · 推荐', ' · Recommended') : '';
-      const option = new Option(level(id) + hint, id);
-      option.disabled = Boolean(unavailable);
-      effortItems.push(option);
+      const hint = id === suggested ? t(' · 推荐', ' · Recommended') : '';
+      effortItems.push(new Option(level(id) + hint, id));
     }
     effort.replaceChildren(...effortItems);
-    effort.value = choice || '';
+    effort.value = needsChoice ? '@choose' : choice || '';
     note.textContent = message;
     note.hidden = !message;
     note.dataset.level = pending ? '' : 'warning';
@@ -191,9 +191,10 @@ export function claudePicker(scope, request, onChange) {
   });
   custom.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) custom.blur(); });
   effort.addEventListener('change', () => {
-    if (effort.disabled) return;
+    if (effort.disabled || effort.value === '@choose') return;
     switchedFrom = undefined;
     selected = { ...selected, claudeEffort: effort.value || null };
+    draw();
     return onChange(selected);
   });
   refresh.addEventListener('click', () => {

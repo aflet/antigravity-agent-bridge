@@ -133,7 +133,7 @@ export function showExecutionChoice(host, request, job, valid, finish) {
     draft.effort = engine === 'opencode' && !model ? '' : recommendEffort(available, preferredEffort);
     if (draft.effort !== preferredEffort) {
       const suggested = draft.effort ? levelLabel(draft.effort) : t('模型默认', 'Model default');
-      message(t('当前模型不支持 ', 'This model does not support ') + preferredEffort +
+      message(t('当前模型未列出 ', 'The current model does not list ') + preferredEffort +
         t('，本次已预选 ', '. Suggested for this run: ') + suggested +
         t('。原配置不变。', '. Saved settings are unchanged.'), 'warning');
     } else if (model && !catalog?.models?.includes(model)) {

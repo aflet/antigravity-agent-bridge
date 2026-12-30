@@ -1,5 +1,6 @@
 import { t, isEnglish } from './i18n.mjs';
 import { effortOptions, recommendEffort } from './effort-options.mjs';
+import { effortAdvice, effortPlaceholder } from './effort-view.mjs';
 
 export const inheritedModel = '@inherit';
 
@@ -68,12 +69,11 @@ export function modelPicker({ project = false, scope: requestedScope, onChange }
     if (suggested && !saved) label += t(' · 推荐 ', ' · Recommended ') + levelLabel(suggested);
     const options = available.map(id => new Option(levelLabel(id) +
       (id === suggested ? t(' · 推荐', ' · Recommended') : ''), id));
-    if (saved && !available.includes(saved)) {
-      const hint = suggested ? t(' · 推荐 ', ' · Recommended ') + levelLabel(suggested) : '';
-      const stale = new Option(levelLabel(saved) + t(' · 已保存，未列出', ' · Saved but unavailable') + hint, saved);
-      stale.disabled = true;
-      options.push(stale);
-    }
+    const note = field('variant-note');
+    const needsChoice = Boolean(saved && !available.includes(saved));
+    if (needsChoice) options.push(effortPlaceholder(saved));
+    note.textContent = needsChoice ? effortAdvice(levelLabel(saved), suggested ? levelLabel(suggested) : label) : '';
+    note.hidden = !needsChoice;
     level.replaceChildren(new Option(label, ''), ...options);
     level.value = saved;
     setDisabled(model.disabled);

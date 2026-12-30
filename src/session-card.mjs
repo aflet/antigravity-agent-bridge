@@ -287,8 +287,8 @@ export function sessionConfigView({ request, onViewChange }) {
           proposal = { ...proposal, [effortKey]: value };
           checkedProposal = proposal;
           status = [
-            '当前模型不支持 ' + effort + '，推荐 ' + (next || '模型默认') + '。尚未保存，请核对后确认。',
-            'This model does not support ' + effort + '. Recommended: ' + (next || 'model default') + '. Review before applying.',
+            '当前模型未列出 ' + effort + '，推荐 ' + (next || '模型默认') + '。尚未保存，请核对后确认。',
+            'The current model does not list ' + effort + '. We recommend ' + (next || 'model default') + '. Review before applying.',
           ];
           return;
         }

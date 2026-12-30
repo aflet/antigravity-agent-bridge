@@ -133,7 +133,7 @@ export function repairController({ tools, context, inspect, invalidate, now = Da
       let result;
       try {
         result = await tools.apply(action.plan, (stage) => {
-          if (['installing', 'restoring', 'verifying', 'rollback'].includes(stage)) operation.stage = stage;
+          if (['installing', 'relinking', 'restoring', 'verifying', 'rollback'].includes(stage)) operation.stage = stage;
         });
       } catch {
         result = { ok: false, message: '修复过程中出现异常，请检查权限和磁盘空间。' };

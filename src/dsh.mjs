@@ -6,6 +6,7 @@ import { isMap, isScalar, isSeq, parseDocument, stringify } from 'yaml';
 import { checkDshCredential } from './dsh-credentials.mjs';
 import { dshCatalog, isDshModel } from './dsh-models.mjs';
 import { dshEfforts } from './engines.mjs';
+import { effortOptions, recommendEffort } from './effort-options.mjs';
 import { readyFile } from '../skills/opencode-execute/guard/test-writes.mjs';
 import { cliCommand, findCli } from './cli.mjs';
 
@@ -96,10 +97,17 @@ export async function listDshModels({ workspace, env = process.env } = {}) {
   return dshCatalog(await inspectProfile(cli, workspace, env, () => false), cli);
 }
 
-export async function probeDshCredential({ workspace, env = process.env, dshModel } = {}) {
+export async function probeDshCredential({ workspace, env = process.env, dshModel, dshEffort } = {}) {
   const cli = requireDsh(env);
   const profile = await inspectProfile(cli, workspace, env, () => false);
-  return checkDshCredential(profile, { workspace, env, dshModel, cli });
+  const credential = await checkDshCredential(profile, { workspace, env, dshModel, cli });
+  // Reuse the same ACP snapshot. No second CLI call, provider request or settings write.
+  if (!credential.invalidModel && dshEfforts.includes(dshEffort) && profile && !profile.errors.length && isSeq(profile.contents)) {
+    const offered = effortOptions('dsh', await dshCatalog(profile, cli), dshModel);
+    const recommended = recommendEffort(offered, dshEffort);
+    if (recommended !== dshEffort) return { ...credential, effortMismatch: { requested: dshEffort, recommended } };
+  }
+  return credential;
 }
 
 // A Cordis patch replaces the whole config of a targeted row. Retain the

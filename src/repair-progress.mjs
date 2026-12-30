@@ -5,6 +5,7 @@ import { visiblePoll } from './poll.mjs';
 const stages = {
   preparing: ['正在准备本地修复…', 'Preparing the local repair…'],
   installing: ['正在通过 npm 下载并安装程序和依赖…', 'Downloading and installing the CLI and dependencies with npm…'],
+  relinking: ['正在离线重建缺失的命令入口…', 'Rebuilding missing command launchers offline…'],
   verifying: ['正在验证程序版本和可用性…', 'Checking the CLI version and compatibility…'],
   rollback: ['正在恢复升级前的版本…', 'Restoring the previous versions…'],
   restoring: ['正在恢复插件使用的程序路径…', 'Restoring the program path for this plugin…'],
@@ -27,7 +28,7 @@ export function repairProgress(request) {
   function render() {
     setText(stage, t(...stages[active.stage]));
     setText(hint, active.stage === 'installing'
-      ? t('首次安装可能需要几分钟，安装后会自动复检。', 'The first install may take a few minutes. A recheck follows automatically.')
+      ? t('下载和安装最长等待 15 分钟，完成后自动复检。', 'Download and installation may take up to 15 minutes. A recheck follows automatically.')
       : active.stage === 'unavailable'
         ? t('无需重复点击。修复结束后，这里会显示结果。', 'No need to retry. The result will appear here.')
         : t('可以切换标签页，稍后回到这里查看结果。', 'You can switch tabs and return here for the result.'));

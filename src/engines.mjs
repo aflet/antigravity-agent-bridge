@@ -47,8 +47,10 @@ export function harnessOptions(settings, defaults = {}) {
   };
 }
 
+export const harnessLevels = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
+
 export function describeHarness({ dshModel, dshEffort, dshTeam }) {
-  const effort = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' }[dshEffort];
+  const effort = harnessLevels[dshEffort];
   return [dshModel || 'Harness 默认模型', effort && '推理 ' + effort,
     dshTeam != null && (dshTeam ? '团队开启' : '团队关闭')].filter(Boolean).join(' · ');
 }

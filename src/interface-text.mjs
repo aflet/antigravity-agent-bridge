@@ -12,6 +12,7 @@ export const translations = new Map([
   ['更新通道', 'Update channel'],
   ['稳定版', 'Stable'],
   ['检查更新', 'Check for updates'],
+  ['检查引擎更新', 'Check engine updates'],
   ['确认安装', 'Confirm install'],
   ['Orchestrator 模式', 'Orchestrator mode'],
   ['执行器功能', 'Agent Bridge navigation'],

@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { engines, globalPackages, changePackages, verifiedPackages, latestVersions } from './global-cli.mjs';
+import { engines, globalPackages, changePackages, verifiedPackages, latestVersions, rebuildEntries, recoveryState } from './global-cli.mjs';
 import { compareVersions, validVersion } from './update-release.mjs';
 import { createServer } from 'node:net';
 import path from 'node:path';
@@ -187,17 +187,18 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
       timeout: 6_000, maxBuffer: 256 * 1024, ...options });
   }
 
-  async function inspect(tool, target) {
+  async function inspect(tool, target, verifyAcp = false) {
     const args = tool === 'shell' ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
       '$PSVersionTable.PSVersion.ToString()'] : ['--version'];
     const check = (flags) => target.endsWith('.cmd')
       ? invoke(path.join(system, 'cmd.exe'), ['/d', '/v:off', '/s', '/c', '""%EXECUTOR_REPAIR_CLI%" ' + flags.join(' ') + '"'],
-        { windowsVerbatimArguments: true, env: { ...env, EXECUTOR_REPAIR_CLI: target } })
-      : invoke(target, flags);
+        { windowsVerbatimArguments: true, timeout: 20_000, env: { ...env, EXECUTOR_REPAIR_CLI: target } })
+      : invoke(target, flags, { timeout: 20_000 });
     const { stdout } = await check(args);
     const version = stdout.match(/\bv?(\d+\.\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)/)?.[1];
     if (!version || (tool === 'claude' && (!validVersion(version) || compareVersions(version, '2.1.327') < 0))) return;
     if (tool === 'opencode' && !/(?:^|\s)acp\b|Agent Client Protocol/i.test((await check(['acp', '--help'])).stdout)) return;
+    if (tool === 'dsh' && verifyAcp && !/\bacp\b|Agent Client Protocol/i.test((await check(['--profile', 'acp', '--help'])).stdout)) return;
     return version;
   }
 
@@ -300,17 +301,26 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
     return npmPlan(tool, target);
   }
 
-  async function revertUpgrade(action, onStage) {
+  async function verifyGlobal(action) {
+    if (!verifiedPackages(action)) return;
+    const version = await inspect(action.tool, path.join(action.dir, action.binary), true);
+    if (version && version === globalPackages(action.dir, action.tool)[0].version) return version;
+  }
+
+  async function revertUpgrade(action, onStage, cause) {
     const notRestored = failed('升级后验证失败，未能恢复原版本。请检查 npm 全局安装。');
     try {
       // Never overwrite another change made during the upgrade.
       const run = npmRun(action.node, action.npm);
-      if (await globalPrefix(run) !== action.dir || !verifiedPackages(action)) return notRestored;
-      onStage?.('rollback');
-      const updates = action.updates.map(p => ({ ...p, latest: p.version }));
-      await changePackages(run, { ...action, updates }, 90_000);
-      if (!verifiedPackages({ ...action, updates })) return notRestored;
-      return failed('升级后验证失败，已恢复原版本。');
+      if (await globalPrefix(run) !== action.dir || revision(action.tool) !== action.revision) return notRestored;
+      const state = recoveryState(action);
+      if (!state) return notRestored;
+      if (state.rollback.length) {
+        onStage?.('rollback');
+        await changePackages(run, { ...action, updates: state.rollback }, 5 * 60_000);
+      }
+      if (!await verifyGlobal({ ...action, updates: undefined })) return notRestored;
+      return failed((cause ? failure(cause).message + ' ' : '') + '升级后验证失败，已恢复原版本。');
     } catch { return notRestored; }
   }
 
@@ -329,6 +339,7 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
           return stale();
         }
         const record = { dir, binary };
+        let version;
         if (action.install) {
           const { npm, node } = action;
           const run = npmRun(node, npm);
@@ -337,22 +348,36 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
             return stale();
           }
           onStage?.('installing');
-          await changePackages(run, action);
+          let cause;
+          try { await changePackages(run, action); }
+          catch (error) { cause = error; }
+          // Only recover within this confirmed operation, never during a check.
+          // npm can time out after extracting a new package but before linking it.
+          try {
+            if (await globalPrefix(run) !== dir || revision(tool) !== action.revision) return stale();
+            const state = recoveryState(action);
+            if (!state) return stale();
+            if (cause && (!action.updates || !state.rollback.length)) return failure(cause);
+            if (state.relink.length) {
+              onStage?.('relinking');
+              await rebuildEntries(run, dir, state.relink);
+            }
+            onStage?.('verifying');
+            // A failed install script can leave apparently usable commands.
+            // Only accept a recovered target after timeout and a working ACP CLI.
+            if (!cause || cause.killed || cause.code === 'ETIMEDOUT') version = await verifyGlobal(action);
+          } catch (error) { cause ??= error; }
+          if (!version && action.updates) return revertUpgrade(action, onStage, cause);
+          if (!version && cause) return failure(cause);
           verifiedPrefix = dir;
           record.global = true;
-        } else if (action.global) record.global = true;
-        else if (!known(tool, false).includes(dir)) record.userPath = true;
-        onStage?.('verifying');
-        let version;
-        try {
+        } else {
+          if (action.global) record.global = true;
+          else if (!known(tool, false).includes(dir)) record.userPath = true;
+          onStage?.('verifying');
           version = resolved(tool, record) && await inspect(tool, path.join(dir, binary));
-          if (action.install && (!verifiedPackages(action) || globalPackages(dir, tool)[0].version !== version)) version = undefined;
-        } catch (error) {
-          if (!action.updates) throw error;
-          version = undefined;
         }
         if (!version) {
-          if (action.updates) return revertUpgrade(action, onStage);
           return failed('程序版本或命令不兼容，未启用新路径。请重新自检。');
         }
         if (!action.install) onStage?.('restoring');

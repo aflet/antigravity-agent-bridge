@@ -57,6 +57,14 @@ test('Harness validates a saved level against the default model without rewritin
   await picker.load('panel');
   const effort = get('execution-dsh-effort');
   assert.deepEqual(effort.available(), ['', 'off', 'low', 'high', 'xhigh']);
+  assert.ok(!effort.items.some(item => item.value === 'max'));
+  assert.equal(effort.items.find(item => item.value === effort.value).hidden, true);
+  assert.match(effort.items.find(item => item.value === 'xhigh').textContent, /推荐/);
+  setLanguage('en');
+  picker.relocalize();
+  assert.match(get('execution-dsh-feedback').textContent, /saved level Max.*XHigh/);
+  setLanguage('zh-CN');
+  picker.relocalize();
   assert.match(get('execution-dsh-feedback').textContent, /Max.*XHigh/);
   assert.equal(picker.value().dshEffort, 'max');
   assert.deepEqual(writes, []);
@@ -163,4 +171,38 @@ test('inline suggestions require a second confirmation before changing unsupport
   await apply();
   assert.deepEqual(calls[3].args.overrides, { paused: true });
   assert.equal(calls.length, 4);
+});
+
+test('Claude hides a saved level missing from the current catalog and restores it when available', async t => {
+  const get = controls(t);
+  let efforts = ['low', 'high'];
+  const writes = [];
+  const picker = claudePicker('execution', async () => ({ models: ['opus'], efforts }), patch => writes.push(patch));
+  picker.render({ claudeModel: 'opus', claudeEffort: 'max' });
+  picker.display(true, false);
+  await picker.load('panel');
+  const effort = get('execution-claude-effort');
+  assert.deepEqual(effort.available(), ['', 'low', 'high']);
+  assert.ok(!effort.items.some(item => item.value === 'max'));
+  assert.match(get('execution-claude-feedback').textContent, /Max.*High/);
+  assert.equal(picker.value().claudeEffort, 'max');
+  efforts = ['high', 'max'];
+  await picker.load('panel', undefined, true);
+  assert.equal(effort.value, 'max');
+  assert.ok(get('execution-claude-feedback').hidden);
+  assert.deepEqual(writes, []);
+});
+
+test('OpenCode keeps a custom saved variant through refresh without offering it as a choice', t => {
+  const get = controls(t);
+  const picker = modelPicker();
+  picker.render(qwen + '#custom', catalog);
+  const variant = get('execution-variant');
+  assert.ok(!variant.available().includes('custom'));
+  assert.match(get('execution-variant-note').textContent, /custom.*xhigh/);
+  picker.relocalize();
+  assert.equal(picker.value(), qwen + '#custom');
+  variant.selectValue('xhigh');
+  assert.ok(get('execution-variant-note').hidden);
+  assert.equal(picker.value(), qwen + '#xhigh');
 });

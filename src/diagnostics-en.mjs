@@ -1,9 +1,11 @@
+import { harnessLevels } from './engines.mjs';
+
 // Localize the presentation copy only. The repair controller keeps its original
 // report, tokens, AI request and scope. Captured paths and model IDs stay intact.
 const titles = {
   runtime: 'Runtime', files: 'Plugin files', data: 'Plugin data directory', settings: 'Plugin settings',
   workspace: 'Working directory', output: 'Output directory', shell: 'Windows PowerShell',
-  models: 'Execution model', credential: 'Harness model credentials',
+  models: 'Execution model', credential: 'Harness model credentials', effort: 'Reasoning level',
 };
 const restart = ' Fully quit and reopen the host, then run the check again.';
 const harnessNode = ' Harness 0.3.0-rc.2 requires Node.js 24.22.3 or later in the 24.x series, or 26.13.1 or later.';
@@ -168,6 +170,8 @@ function describe(item, report) {
     case 'workspace': case 'output': case 'data': return directory(item);
     case 'shell': case 'cli': return executable(item, report);
     case 'models': return modelList(item);
+    case 'effort': return ['The current Harness model does not list the saved level ' + harnessLevels[item.requested] +
+      '. We recommend choosing ' + (harnessLevels[item.recommended] || 'Harness default') + ' in Settings. Your settings are unchanged.'];
     case 'credential': return credential(item, report);
   }
   return [message, guide];

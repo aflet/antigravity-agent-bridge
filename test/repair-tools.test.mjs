@@ -52,7 +52,7 @@ function fixture(t) {
     if (target === ps) return { stdout: args.at(-1).includes('GetEnvironmentVariable') ? state.userPath : '5.1.123.0' };
     if (target === nodePath) return { stdout: state.node };
     if (args.at(-1).includes('--help')) return { stdout: state.legacy.includes(target) ? 'old' : '  acp Help' };
-    if (target.endsWith('dsh.cmd') || target.endsWith('dsh.exe')) return { stdout: 'dsh 0.3.0-rc.2' };
+    if (target.endsWith('dsh.cmd') || target.endsWith('dsh.exe')) return { stdout: 'dsh ' + (state.dshVersion || '0.3.0-rc.2') };
     if (target.includes('opencode')) return { stdout: 'opencode v2.5.1' };
     throw new Error('Unexpected command');
   };
@@ -369,4 +369,81 @@ test('升级版命令验证失败时仅回退本次变更的包', async (t) => {
   assert.match(result.message, /已恢复原版本/);
   assert.deepEqual(calls.filter(c => c.args.includes('install')).map(c => c.args.at(-1)),
     ['@opencode/cli@2.7.0', '@opencode/cli@2.5.1']);
+});
+
+test('Harness 升级超时后找回目标版本入口，离线重建一次，并核对版本和 ACP', async t => {
+  const { tools, runtime, calls, state } = fixture(t);
+  runtime();
+  installed(state.prefix, ...specs[1]);
+  const manager = tools();
+  state.versions = { '@deepseek-ai/dsh@latest': '0.4.0-rc.2' };
+  const stages = [];
+  state.install = (dir, args) => {
+    if (args.includes('install')) {
+      state.dshVersion = '0.4.0-rc.2';
+      installed(dir, '@deepseek-ai/dsh', 'dsh', state.dshVersion);
+      fs.unlinkSync(path.join(dir, 'dsh.cmd'));
+      throw Object.assign(new Error('timeout'), { killed: true });
+    }
+    assert.ok(args.includes('rebuild') && args.includes('--offline') && args.includes('--ignore-scripts'));
+    assert.equal(args.at(-1), '@deepseek-ai/dsh');
+    put(path.join(dir, 'dsh.cmd'));
+  };
+  const result = await manager.apply((await manager.updates('dsh')).plan, stage => stages.push(stage));
+  assert.equal(result.ok, true);
+  assert.deepEqual(stages, ['installing', 'relinking', 'verifying']);
+  assert.equal(calls.filter(c => c.args.includes('rebuild')).length, 1);
+  assert.equal(calls.find(c => c.args.includes('install')).options.timeout, 15 * 60_000);
+  assert.ok(calls.some(c => c.args.at(-1).includes('--profile acp --help')));
+});
+
+for (const mode of ['missing', 'broken', 'changed', 'unchanged', 'prefix']) {
+  test('npm 中断后仅在已确认的全局目录恢复原版本 · ' + mode, async t => {
+    const { tools, runtime, calls, state, home } = fixture(t);
+    runtime();
+    installed(state.prefix, ...specs[0]);
+    state.versions = { '@opencode/cli@latest': '2.7.0' };
+    state.install = (dir, args) => {
+      if (args.includes('rebuild')) throw new Error('incomplete package');
+      if (args.includes('@opencode/cli@2.5.1')) return installed(dir, ...specs[0]);
+      if (mode === 'prefix') state.prefix = path.join(home, 'other');
+      if (mode === 'changed') installed(dir, specs[0][0], 'opencode', '3.0.0');
+      if (mode === 'missing' || mode === 'broken') {
+        if (mode === 'missing') fs.unlinkSync(path.join(dir, 'node_modules', specs[0][0], 'package.json'));
+        else installed(dir, specs[0][0], 'opencode', '2.7.0');
+        fs.unlinkSync(path.join(dir, 'opencode.cmd'));
+      }
+      throw Object.assign(new Error('private details'), { code: 'ETIMEDOUT' });
+    };
+    const manager = tools();
+    const result = await manager.apply((await manager.updates('opencode')).plan);
+    assert.equal(result.ok, false);
+    assert.doesNotMatch(result.message, /private/);
+    const restored = mode === 'missing' || mode === 'broken';
+    assert.equal(calls.filter(c => c.args.includes('install')).length, restored ? 2 : 1);
+    assert.equal(calls.filter(c => c.args.includes('rebuild')).length, mode === 'broken' ? 1 : 0);
+    if (restored) {
+      assert.match(result.message, /超时.*已恢复原版本/);
+      assert.ok(fs.existsSync(path.join(state.prefix, 'opencode.cmd')));
+      assert.ok(calls.some(c => c.args.includes('@opencode/cli@2.5.1')));
+    }
+  });
+}
+
+test('Claude 两个包中仅回退中断前发生变更的包，保留未变的适配器', async t => {
+  const { tools, runtime, calls, state } = fixture(t);
+  runtime();
+  for (const spec of specs.slice(2)) installed(state.prefix, ...spec);
+  const manager = tools();
+  state.versions = { '@anthropic-ai/claude-code@latest': '2.2.0', '@agentclientprotocol/claude-agent-acp@latest': '0.120.0' };
+  state.install = (dir, args) => {
+    if (args.includes('@anthropic-ai/claude-code@2.1.358')) return installed(dir, ...specs[2]);
+    installed(dir, specs[2][0], 'claude', '2.2.0');
+    throw Object.assign(new Error(), { code: 'ECONNRESET' });
+  };
+  const result = await manager.apply((await manager.updates('claude')).plan);
+  assert.match(result.message, /已恢复原版本/);
+  const rollback = calls.filter(c => c.args.includes('install')).at(-1).args;
+  assert.ok(rollback.includes('@anthropic-ai/claude-code@2.1.358'));
+  assert.ok(!rollback.some(arg => arg.includes('claude-agent-acp')));
 });

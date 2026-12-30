@@ -829,7 +829,16 @@ function simulate(html, version, keepOpen) {
         }
       }
     }
-    for (const el of panels) byId(el, 'run-check').click();
+    for (const el of panels) {
+      const update = byId(el, 'engine-updates');
+      const check = byId(el, 'run-check');
+      const a = update.getBoundingClientRect();
+      const b = check.getBoundingClientRect();
+      if (!update.textContent.includes('检查引擎更新') || !update.querySelector('svg') ||
+          Math.abs(a.top - b.top) > 1 || Math.abs(a.bottom - b.bottom) > 1 || Math.abs(b.left - a.right - 8) > 1)
+        errors.push('engine update toolbar');
+      check.click();
+    }
     await wait();
     for (const el of panels) {
       const list = byId(el, 'check-list');
@@ -1041,6 +1050,7 @@ function simulate(html, version, keepOpen) {
         !enRow.textContent.includes('Open conversation settings'))
       errors.push('history English details');
     byId(enPanel, 'nav-diagnostics').click();
+    if (!byId(enPanel, 'engine-updates').textContent.includes('Check engine updates')) errors.push('engine update label');
     await wait();
     verify(enPanel, 'check-conversation');
     if (byId(enPanel, 'check-conversation').options[0].textContent !== 'Global or project folder')

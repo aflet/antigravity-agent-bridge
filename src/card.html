@@ -155,11 +155,11 @@
               </button>
             </div>
             <input id="project-claude-custom" class="field project-field" maxlength="256" spellcheck="false" autocomplete="off" aria-label="自定义模型 ID" placeholder="自定义模型 ID" disabled hidden>
-            <p class="muted" id="project-claude-feedback" role="status" hidden></p>
             <div class="field-title project-field">
               <label for="project-claude-effort">推理等级</label>
             </div>
-            <select id="project-claude-effort" class="field" disabled></select>
+            <select id="project-claude-effort" class="field" aria-describedby="project-claude-feedback" disabled></select>
+            <p class="muted" id="project-claude-feedback" role="status" hidden></p>
           </div>
           <div id="project-dsh-note" class="project-field" hidden>
             <div class="field-title">
@@ -174,11 +174,11 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/></svg>
               </button>
             </div>
-            <p class="muted" id="project-dsh-feedback" role="status" hidden></p>
             <div class="field-title project-field">
               <label for="project-dsh-effort">推理等级</label>
             </div>
-            <select id="project-dsh-effort" class="field" disabled></select>
+            <select id="project-dsh-effort" class="field" aria-describedby="project-dsh-feedback" disabled></select>
+            <p class="muted" id="project-dsh-feedback" role="status" hidden></p>
             <label class="toggle-label dsh-team" for="project-dsh-team">
               <span>智能体团队协作</span>
               <input type="checkbox" role="switch" id="project-dsh-team" aria-describedby="project-dsh-team-hint" disabled>
@@ -199,7 +199,8 @@
             </div>
             <div class="project-field">
               <label for="project-variant">项目执行等级</label>
-              <select id="project-variant" class="field" disabled></select>
+              <select id="project-variant" class="field" aria-describedby="project-variant-note" disabled></select>
+              <p class="muted" id="project-variant-note" data-level="warning" role="status" hidden></p>
               <p class="muted" id="project-model-note" role="status" hidden></p>
             </div>
           </div>
@@ -299,11 +300,11 @@
               </button>
             </div>
             <input id="conversation-claude-custom" class="field project-field" maxlength="256" spellcheck="false" autocomplete="off" aria-label="自定义模型 ID" placeholder="自定义模型 ID" disabled hidden>
-            <p class="muted" id="conversation-claude-feedback" role="status" hidden></p>
             <div class="field-title project-field">
               <label for="conversation-claude-effort">推理等级</label>
             </div>
-            <select id="conversation-claude-effort" class="field" disabled></select>
+            <select id="conversation-claude-effort" class="field" aria-describedby="conversation-claude-feedback" disabled></select>
+            <p class="muted" id="conversation-claude-feedback" role="status" hidden></p>
           </div>
           <div id="conversation-dsh-note" class="project-field" hidden>
             <div class="field-title">
@@ -318,11 +319,11 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/></svg>
               </button>
             </div>
-            <p class="muted" id="conversation-dsh-feedback" role="status" hidden></p>
             <div class="field-title project-field">
               <label for="conversation-dsh-effort">推理等级</label>
             </div>
-            <select id="conversation-dsh-effort" class="field" disabled></select>
+            <select id="conversation-dsh-effort" class="field" aria-describedby="conversation-dsh-feedback" disabled></select>
+            <p class="muted" id="conversation-dsh-feedback" role="status" hidden></p>
             <label class="toggle-label dsh-team" for="conversation-dsh-team">
               <span>智能体团队协作</span>
               <input type="checkbox" role="switch" id="conversation-dsh-team" aria-describedby="conversation-dsh-team-hint" disabled>
@@ -348,7 +349,8 @@
             </div>
             <div class="project-field">
               <label for="conversation-variant">会话执行等级</label>
-              <select id="conversation-variant" class="field" disabled></select>
+              <select id="conversation-variant" class="field" aria-describedby="conversation-variant-note" disabled></select>
+              <p class="muted" id="conversation-variant-note" data-level="warning" role="status" hidden></p>
               <p class="muted" id="conversation-model-note" role="status" hidden></p>
             </div>
           </div>
@@ -478,11 +480,11 @@
             </button>
           </div>
           <input id="execution-claude-custom" class="field project-field" maxlength="256" spellcheck="false" autocomplete="off" aria-label="自定义模型 ID" placeholder="自定义模型 ID" disabled hidden>
-          <p class="muted" id="execution-claude-feedback" role="status" hidden></p>
           <div class="field-title project-field">
             <label for="execution-claude-effort">推理等级</label>
           </div>
-          <select id="execution-claude-effort" class="field" disabled></select>
+          <select id="execution-claude-effort" class="field" aria-describedby="execution-claude-feedback" disabled></select>
+          <p class="muted" id="execution-claude-feedback" role="status" hidden></p>
         </div>
         <div id="execution-dsh-note" class="project-field" hidden>
           <div class="field-title">
@@ -497,11 +499,11 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/></svg>
             </button>
           </div>
-          <p class="muted" id="execution-dsh-feedback" role="status" hidden></p>
           <div class="field-title project-field">
             <label for="execution-dsh-effort">推理等级</label>
           </div>
-          <select id="execution-dsh-effort" class="field" disabled></select>
+          <select id="execution-dsh-effort" class="field" aria-describedby="execution-dsh-feedback" disabled></select>
+          <p class="muted" id="execution-dsh-feedback" role="status" hidden></p>
           <label class="toggle-label dsh-team" for="execution-dsh-team">
             <span>智能体团队协作</span>
             <input type="checkbox" role="switch" id="execution-dsh-team" aria-describedby="execution-dsh-team-hint" disabled>
@@ -532,7 +534,8 @@
               <label for="execution-variant">执行等级</label>
               <span class="muted">随模型切换</span>
             </div>
-            <select id="execution-variant" class="field" disabled></select>
+            <select id="execution-variant" class="field" aria-describedby="execution-variant-note" disabled></select>
+            <p class="muted" id="execution-variant-note" data-level="warning" role="status" hidden></p>
             <p id="model-feedback" class="muted" role="status" hidden></p>
           </div>
         </div>
@@ -629,8 +632,13 @@
     <section id="diagnostics-view" aria-label="环境自检" hidden>
       <div class="toolbar">
         <h2>本机环境</h2>
-        <button id="engine-updates" class="utility" type="button">检查更新</button>
-        <button id="run-check" class="utility primary" type="button">运行自检</button>
+        <div class="diagnostic-actions">
+          <button id="engine-updates" class="utility" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6M4 14a8 8 0 0 0 14 3l3-3m0 6v-6h-6"/></svg>
+            <span>检查引擎更新</span>
+          </button>
+          <button id="run-check" class="utility primary" type="button">运行自检</button>
+        </div>
       </div>
       <label for="check-workspace">自检范围</label>
       <input class="field" id="check-workspace" list="check-projects" autocomplete="off" spellcheck="false" placeholder="全局，或输入项目绝对路径">

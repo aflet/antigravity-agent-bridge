@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { probeDsh, probeDshCredential } from './dsh.mjs';
 import { findCli } from './cli.mjs';
 import { probeClaude } from './claude.mjs';
-import { describeHarness } from './engines.mjs';
+import { describeHarness, harnessLevels } from './engines.mjs';
 import { helpLinks } from './help-links.mjs';
 
 const exec = promisify(execFile);
@@ -165,10 +165,10 @@ function versionLine(stdout) {
   return stdout.match(/(?:^|\s)v?(\d+\.\d+(?:\.\d+){0,2})(?=$|[\s+-])/i)?.[1];
 }
 
-async function checkHarnessModel(add, project, dshModel) {
+async function checkHarnessModel(add, project, { dshModel, dshEffort }) {
   let credential;
   try {
-    credential = await probeDshCredential({ workspace: project?.workspace, dshModel });
+    credential = await probeDshCredential({ workspace: project?.workspace, dshModel, dshEffort });
   } catch {
     credential = dshModel
       ? { status: 'error', invalidModel: true, message: '无法核对所选 Harness 模型，请检查 ACP 配置后重试。' }
@@ -180,6 +180,11 @@ async function checkHarnessModel(add, project, dshModel) {
       link: helpLinks.harness, navigate: 'models',
     });
     return;
+  }
+  if (credential.effortMismatch) {
+    const { requested, recommended } = credential.effortMismatch;
+    add('effort', '推理等级', 'info', '当前 Harness 模型未列出已保存的 ' + harnessLevels[requested] +
+      '。建议在设置中选择 ' + (harnessLevels[recommended] || '跟随 Harness') + '。原配置已保留。', { requested, recommended });
   }
   if (credential.status === 'info') {
     add('credential', 'Harness 模型凭据', 'info', credential.message, {
@@ -273,7 +278,7 @@ export async function selfCheck({ launcher, worker, dataRoot, modelSchema, selec
       });
     }
     if (checks.some((item) => item.id === 'cli' && item.status === 'ok')) {
-      await checkHarnessModel(add, project, harness.dshModel);
+      await checkHarnessModel(add, project, harness);
     }
     return { checks, checkedAt: Date.now(), pluginVersion, project, engine };
   }

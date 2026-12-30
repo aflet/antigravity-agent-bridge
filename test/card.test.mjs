@@ -561,7 +561,7 @@ test('三执行器确认卡按当前模型预选支持的最高等级，不能�
     const effort = fields.items[1].items[1];
     assert.equal(effort.value, 'xhigh');
     assert.equal(effort.items.some(option => option.value === 'max'), false);
-    assert.match(textOf(host), /不支持 max.*xhigh/);
+    assert.match(textOf(host), /未列出 max.*xhigh/);
     assert.equal(defaults[engine].effort, 'max');
     assert.equal(decision, undefined);
     await confirm.listeners.click();
@@ -1608,7 +1608,7 @@ test('项目修复须明确确认，取消和重复点击不会发起请求，�
   await pending;
   assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
     { panel: 'demo', workspace: 'D:\\原路径' },
-    { panel: 'demo', workspace: 'D:\\原路径', token: 'ticket', confirm: true, timeout: 660_000 },
+    { panel: 'demo', workspace: 'D:\\原路径', token: 'ticket', confirm: true, timeout: 28 * 60_000 },
   ]);
   assert.equal(input.disabled, false);
   assert.equal(ui.element('run-check').disabled, false);
@@ -1714,7 +1714,10 @@ test('本地修复显示真实阶段和已用时间，切换标签保留范围�
   await ui.tickAt(500);
   assert.deepEqual(reads, [{ panel: 'demo', token: 'ticket' }]);
   assert.match(ui.element('repair-stage').textContent, /npm.*下载/);
-  assert.match(ui.element('repair-hint').textContent, /几分钟/);
+  assert.match(ui.element('repair-hint').textContent, /15 分钟/);
+  stage = 'relinking';
+  await ui.tickAt(2500);
+  assert.match(ui.element('repair-stage').textContent, /离线重建/);
   now += 65_000;
   await ui.tickAt(1000);
   assert.match(ui.element('repair-elapsed').textContent, /已用 1 分 5 秒/);
@@ -2543,7 +2546,9 @@ test('执行等级跟随所选模型，保存失败回退，切换模型清空�
   levels = ['max'];
   await ui.click('refresh-models');
   assert.equal(level.value, 'custom');
-  assert.match(level.items.at(-1).label, /未列出/);
+  assert.ok(level.items.at(-1).hidden && level.items.at(-1).disabled);
+  assert.match(ui.element('execution-variant-note').textContent, /custom.*未在.*max/);
+  assert.equal(selection, 'fake/a#custom');
   level.value = '';
   await level.listeners.change();
   assert.equal(selection, 'fake/a');

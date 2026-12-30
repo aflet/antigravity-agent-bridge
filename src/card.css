@@ -213,6 +213,19 @@ html[lang="en"] .sections .long { display: none; }
 #project-effective, #conversation-effective { color: var(--accent); margin-top: 14px; }
 #conversation-workspace { margin-top: 10px; overflow-wrap: anywhere; }
 .toolbar { margin: 0 0 12px; }
+.diagnostic-actions { display: flex; gap: 8px; max-width: 100%; margin-inline-start: auto; }
+.diagnostic-actions button { padding: 6px 12px; line-height: 1.5; border-radius: 9px; }
+#engine-updates {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  color: var(--accent); font-weight: 550; border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+#engine-updates:enabled:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); }
+#engine-updates svg { width: 15px; height: 15px; }
+@media (max-width: 380px) {
+  .diagnostic-actions { width: 100%; }
+  .diagnostic-actions button { flex: 1 1 auto; padding-inline: 6px; overflow-wrap: anywhere; }
+}
 h2 { font-size: 14px; font-weight: 600; }
 .pager { justify-content: center; margin-top: 14px; }
 .pager button, .toolbar button, .job-actions button, .task-actions button { font-size: 12px; min-height: 30px; }
@@ -439,7 +452,7 @@ body[data-view="panel"] .execution { margin-top: 2px; padding-top: 14px; }
 #last[data-assurance="reported"], .badge[data-level="reported"] { --state: var(--muted); }
 @media (prefers-reduced-motion: no-preference) {
   input[role="switch"]::after { transition: transform .12s ease-out; }
-  .refresh-models[aria-busy="true"] svg, #repair-action::before { animation: spin 1.3s linear infinite; }
+  .refresh-models[aria-busy="true"] svg, #engine-updates[aria-busy="true"] svg, #repair-action::before { animation: spin 1.3s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

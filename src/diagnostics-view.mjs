@@ -32,7 +32,6 @@ const help = [
 export function diagnosticsView({ request, openLink, chat, feedback, navigate, navigateConversation, node, badge, date }) {
   const check = byId('run-check');
   const updates = byId('engine-updates');
-  updates.textContent = t('检查更新', 'Check updates');
   const input = byId('check-workspace');
   const conversationSelect = byId('check-conversation');
   const suggestions = byId('check-projects');
@@ -319,6 +318,7 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
     const current = busy = version;
     const valid = () => version === current && input.value.trim() === workspace && conversationSelect.value === conversationId;
     updates.disabled = check.disabled = input.disabled = conversationSelect.disabled = true;
+    updates.setAttribute('aria-busy', String(Boolean(checkUpdates)));
     if (repair) {
       check.textContent = t('修复中…', 'Repairing…');
       progress.start(panel, repair);
@@ -328,7 +328,8 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
     try {
       if (ai) await sendRepair(ai, args, valid);
       else if (repair) {
-        const result = await request('opencode_repair', { ...args, token: repair.token, confirm: true }, { timeout: 660_000 });
+        // Allow time for install, offline relinking, rollback and the automatic recheck.
+        const result = await request('opencode_repair', { ...args, token: repair.token, confirm: true }, { timeout: 28 * 60_000 });
         if (!valid()) return;
         feedback(outcome, result.message || (result.ok ? t('修复完成。', 'Repair complete.') : t('修复未完成。', 'Repair incomplete.')),
           result.ok ? 'ok' : 'error');
@@ -348,6 +349,7 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
           progress.stop();
         }
         busy = undefined;
+        updates.setAttribute('aria-busy', 'false');
         updates.disabled = check.disabled = input.disabled = conversationSelect.disabled = false;
         if (valid()) check.textContent = t('重新检查', 'Check again');
         else if (panel) feedback(note, t('上次操作已结束，请重新检查。', 'The previous operation ended. Run the check again.'));
@@ -386,6 +388,7 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
     clear();
     if (!reset) return;
     busy = undefined;
+    updates.setAttribute('aria-busy', 'false');
     input.value = '';
     conversations = [];
     conversationSelect.value = '';
@@ -397,7 +400,6 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
   }
 
   function relocalize() {
-    updates.textContent = t('检查更新', 'Check updates');
     if (progress.active) {
       check.textContent = t('修复中…', 'Repairing…');
       progress.render();

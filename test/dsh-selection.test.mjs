@@ -152,7 +152,16 @@ test('Harness 按工作区返回独立的模型等级，XHigh 贯通全局、项
   });
   assert.doesNotMatch(JSON.stringify(catalog), /PRIVATE_WIRE/);
   const args = { engine: 'dsh', dshModel: projectModel, dshEffort: 'xhigh' };
+  await panel(a, 'switch', { ...args, dshEffort: 'max' });
+  const mismatch = await panel(a, 'self_check', { workspace: s.workspace });
+  const effort = mismatch.checks.find(row => row.id === 'effort');
+  assert.equal(effort.status, 'info');
+  assert.match(effort.message, /Max.*XHigh.*已保留/);
+  assert.equal(mismatch.checks.find(row => row.id === 'cli').status, 'ok');
+  assert.doesNotMatch(JSON.stringify(mismatch), /PRIVATE_WIRE/);
+  assert.equal((await panel(a, 'switch')).dshEffort, 'max');
   assert.equal((await panel(a, 'switch', args)).dshEffort, 'xhigh');
+  assert.ok(!(await panel(a, 'self_check', { workspace: s.workspace })).checks.some(row => row.id === 'effort'));
   await panel(a, 'switch', { dshModel: globalModel, dshEffort: 'max' });
   assert.equal((await project(a, s.workspace, args)).overrides.dshEffort, 'xhigh');
   const chat = { workspace: s.workspace, conversationId: randomUUID() };
