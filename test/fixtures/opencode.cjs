@@ -64,6 +64,7 @@ const temp = process.env.OPENCODE_TASK_TEMP;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
 let before;
 let timer;
+let followUpPlan = '';
 require('./acp.cjs')({
   sessionId: 'offline-session',
   async setup() {
@@ -79,13 +80,23 @@ require('./acp.cjs')({
   onCancel() { clearInterval(timer); },
   async prompt({ prompt, controls, text, tool, result, thought, fail }) {
     const plan = prompt.split('\n')[0];
+    const followUp = prompt.startsWith('上一轮回复缺少明确的完成标签。');
+    if (!followUp && plan.startsWith('probe followup')) followUpPlan = plan;
     const model = controls.model + (controls.effort === 'default' ? '' : '#' + controls.effort);
-    fs.appendFileSync('calls.jsonl', JSON.stringify({ args, model, controls, plan, temp, tmp: process.env.TMP, winTemp: process.env.TEMP,
+    if (!followUp) fs.appendFileSync('calls.jsonl', JSON.stringify({ args, model, controls, plan, temp, tmp: process.env.TMP, winTemp: process.env.TEMP,
       maxOutputTokens: Number(process.env.AGENT_BRIDGE_OUTPUT_TOKENS) || undefined,
       flashLimit: config.providers?.fake?.models?.['auto/flash']?.limit,
       smallLimit: config.providers?.fake?.models?.small?.limit,
       guard: Boolean(before), configPlugins: config.plugins, configModel: config.model }) + '\n');
     if (temp && plan.includes('scratch')) fs.writeFileSync(path.join(temp, '_intermediate.txt'), 'temporary work');
+    if (followUp) {
+      if (followUpPlan === 'probe followup-success') { text('[CHECK] 已按原要求核对剩余工作\n[SUCCESS] 补催完成'); return; }
+      if (followUpPlan === 'probe followup-silent') { text('仍未标记的第二次回复'); return; }
+      if (followUpPlan === 'probe followup-error') { fail('二次调用失败'); return; }
+      if (followUpPlan === 'probe followup-tool-empty') { tool('read', 'completed'); return; }
+      return;
+    }
+    if (plan.startsWith('probe followup')) { text('已完成但未标记'); return; }
     if (plan.startsWith('只输出一个完整的 HTML 文件') || plan.startsWith('生成PDF')) {
       const html = plan.startsWith('只输出');
       const name = html ? '交付页面.html' : '交付文档.pdf';
@@ -93,6 +104,10 @@ require('./acp.cjs')({
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, html ? '<!doctype html><title>实验产物</title>' : '%PDF-1.7\n%%EOF');
       text('[SUCCESS]\n[CHECK] 已读取文件并核对交付格式\n[FILE] ' + file);
+    } else if (plan.startsWith('observed inline test untagged')) {
+      // Emit evidence and an untagged reply. A violation must not trigger a follow-up.
+      tool('shell', 'completed', { command: 'node -e "console.assert(true)"' });
+      text('已完成但没有完成标签');
     } else if (plan.startsWith('observed inline test')) {
       // Simulate an engine ignoring its hook. Emit evidence only, never run the command.
       tool('shell', 'completed', { command: 'node -e "console.assert(true)"' });

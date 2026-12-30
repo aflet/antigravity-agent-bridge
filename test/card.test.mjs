@@ -459,6 +459,96 @@ test('权限卡为可复用的完整命令提供任务与项目选择，显式�
   }
 });
 
+test('确认卡可选择本次放行工作区操作且仅作用于本次任务', async () => {
+  const workspace = 'D:/projects/demo';
+  const access = { recommended: workspace, suggestions: [workspace], inputPaths: [workspace.toLowerCase()], inputs: [], output: 'D:/out' };
+  for (const [language, label, hint, confirmLabel] of [
+    ['zh-CN', '本次放行工作区操作', '常规命令和文件修改', '确认执行'],
+    ['en', 'Allow workspace actions (this run)', 'regular workspace commands and file edits', 'Confirm and run'],
+  ]) {
+    let submitted;
+    const pending = { ...awaitingChoice, language, choice: { ...awaitingChoice.choice, access, permissionMode: 'smart' } };
+    const ui = card((name, args) => {
+      if (name === 'opencode_job_status') return submitted ? running : pending;
+      if (name === 'opencode_list_models') return { models: [] };
+      assert.equal(name, 'opencode_execution_choice');
+      submitted = args;
+      return { status: 'accepted', ticket: 'one' };
+    }, { hostContext: { conversationId: 'window-a' } });
+    await ui.open({ structuredContent: { status: 'awaiting_confirmation', ticket: 'one' } });
+    const view = ui.element('execution-choice');
+    const mode = view.querySelectorAll().find(el => el.className === 'run-mode');
+    assert.ok(mode.items.some(item => item.value === 'workspace' && item.label === label));
+    mode.value = 'workspace';
+    mode.listeners.change();
+    assert.ok(textOf(view).includes(hint));
+    await control(view, confirmLabel)();
+    await flush();
+    assert.equal(submitted.access.permissionMode, 'workspace');
+    assert.equal(submitted.access.rememberReads, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted.access.readPaths)), []);
+    assert.equal(submitted.access.readPreview, undefined);
+    await ui.teardown();
+  }
+});
+
+test('权限卡按 taskGrant/taskDir 提供本次任务工作区命令、文件修改和目录读取按钮', async () => {
+  const labels = {
+    'zh-CN': {
+      commands: '本次任务允许工作区命令', edits: '本次任务允许工作区文件修改', dir: '本次任务允许读取此目录',
+      always: '总是允许', other: ['本次任务允许工作区文件修改', '本次任务允许读取此目录'],
+    },
+    en: {
+      commands: 'Allow workspace commands for this task', edits: 'Allow workspace edits for this task',
+      dir: 'Allow reading this folder for this task', always: 'Always allow',
+      other: ['Allow workspace edits for this task', 'Allow reading this folder for this task'],
+    },
+  };
+  for (const language of ['zh-CN', 'en']) {
+    for (const kind of ['commands', 'edits', 'dir']) {
+      const permission = {
+        token: 'tok', workspace: 'D:/workspace', conversationId: 'window-a', expiresAt: Date.now() + 60000,
+        kind: kind === 'dir' ? 'read' : kind === 'edits' ? 'edit' : 'execute', paths: [],
+        ...(kind === 'commands' && { taskGrant: 'commands', command: 'python -c "print(1)"' }),
+        ...(kind === 'edits' && { taskGrant: 'edits' }),
+        ...(kind === 'dir' && { taskDir: 'D:/docs' }),
+      };
+      const replies = [];
+      const ui = card((name, args) => {
+        if (name === 'opencode_job_status') return { ...running, ticket: 'job', engine: 'opencode', language,
+          ...(!replies.length && { permission }) };
+        assert.equal(name, 'opencode_permission');
+        replies.push(args);
+        return { handled: true };
+      }, { hostContext: { conversationId: 'window-a' } });
+      await ui.open();
+      const view = ui.element('execution-choice');
+      const label = labels[language][kind];
+      assert.ok(findButton(view, label), label);
+      assert.equal(findButton(view, labels[language].always), undefined);
+      if (kind === 'commands') {
+        assert.match(textOf(view), language === 'en' ? /High-risk commands, outside paths and sensitive files/ : /高危命令、越界路径和敏感文件/);
+      } else if (kind === 'edits') {
+        assert.match(textOf(view), language === 'en' ? /file edits inside the workspace and task temp folder/ : /工作区.*文件修改/);
+      } else {
+        assert.match(textOf(view), /D:\/docs/);
+        assert.match(textOf(view), language === 'en' ? /reading this folder and its subfolders/ : /读取此目录（含子目录）/);
+      }
+      for (const other of kind === 'commands' ? labels[language].other : []) {
+        assert.equal(findButton(view, other), undefined);
+      }
+      await control(view, label)();
+      await flush();
+      assert.equal(replies.length, 1);
+      assert.equal(replies[0].decision, kind === 'commands' ? 'task_commands' : kind === 'edits' ? 'task_edits' : 'task_dir');
+      assert.equal(replies[0].token, 'tok');
+      assert.equal(replies[0].ticket, 'job');
+      assert.equal(replies[0].conversationId, 'window-a');
+      await ui.teardown();
+    }
+  }
+});
+
 test('Harness 命令权限提示只对应当前工作目录和所选执行器', async () => {
   const access = { suggestions: [], inputs: [], inputPaths: [], output: 'D:/out' };
   const pending = { ...awaitingChoice, choice: { ...awaitingChoice.choice, access, permissionMode: 'smart' } };

@@ -16,6 +16,40 @@ const noError = /^(?:无|无错误|无报错|没有错误|未发现错误|none|n
 // prose still go through normal validation, including required deliveries.
 const noFiles = /^(?:(?:本次|本轮|当前任务)?(?:无|没有)(?:(?:独立)?(?:交付文件|交付物|产物|文件))?|none|no (?:standalone )?(?:deliverables?|files?)(?: (?:created|delivered))?)[。.]?$/i;
 const noFileNote = /[ \t]*[（(](?:按约束)?(?:未创建或修改任何文件|只读(?:任务|检查)?|仅修改现有文件)(?:[，,]报告直接内联输出)?[）)](?=[。.]?$)/;
+const excerptKeyword = /[A-Za-z_]*(?:token|secret|password|passwd|api[ _-]?key|authorization)[A-Za-z_]*/gi;
+
+function replyExcerpt(text, limit = 400) {
+  const cleaned = text
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{3,}/gi, '[REDACTED]')
+    .replace(/(?:[A-Za-z0-9_]*?(?:api[ _-]?key|access[ _-]?token|auth(?:orization)?|password|passwd|secret|token))[A-Za-z0-9_]*\s*[:=]\s*["']?[^\s,;'"]+/gi, '[REDACTED]')
+    .replace(/(?:sk-|ghp_|gho_|github_pat_|AIza)[\w-]{8,}/gi, '[REDACTED]')
+    .replace(/:\/\/[^/\s]*@/g, '://[REDACTED]@')
+    .replace(excerptKeyword, '[REDACTED]')
+    .replace(/(?:\[REDACTED\]){2,}/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, limit);
+}
+
+// A structured ending tag is required before treating a reply as finished.
+// Never infer completion from prose or keywords.
+export function hasCompletionTag(summary, { externalReview = false } = {}) {
+  if (typeof summary !== 'string' || !summary.trim()) return false;
+  let fence;
+  for (const line of summary.split(/\r?\n/)) {
+    if (externalReview) {
+      const delimiter = line.trimStart().match(/^(`{3,}|~{3,})/);
+      if (delimiter && (!fence || delimiter[1].startsWith(fence))) {
+        fence = fence ? undefined : delimiter[1];
+        continue;
+      }
+      if (fence) continue;
+    }
+    if (/^\s*(?:[-*]\s+)?(?:\*\*)?\[(?:SUCCESS|成功|ERROR|错误|UNCHECKED|未核实)(?:\s+\d+)?\](?:\*\*)?/i.test(line)) return true;
+  }
+  return false;
+}
 
 // A missing receipt for an apparent file delivery is inconclusive. Do not guess
 // a path from explanatory prose, which may mention inputs or example filenames.
@@ -128,7 +162,11 @@ export function evaluateReport(job, summary, observedExecution, commands) {
     return failed(detail ? engine + ' 报告未完成。' + detail : engine + ' 最终报告包含错误，请检查结果。');
   }
   if (!levels.has('success') && !standaloneSuccess && !unchecked) {
-    return unknown('未收到明确的完成报告，请查看任务记录。');
+    if (!summary.trim()) return unknown('执行器正常退出但未输出最终回复，请查看任务记录。');
+    const excerpt = replyExcerpt(summary);
+    if (!excerpt) return unknown('执行器正常退出但未输出最终回复，请查看任务记录。');
+    const result = unknown('未收到明确的完成报告，请查看任务记录。');
+    return { ...result, summary: '[WARNING] 模型原始回复摘录 · ' + excerpt };
   }
   const brief = job.plan.split(/\r?\n/).filter(line => !/^\s*(?:验收(?:项|条件|要求)?|acceptance)\s*[：:]/i.test(line)).join('\n');
   if (!files.size && (job.fileDelivery || (!externalReview &&

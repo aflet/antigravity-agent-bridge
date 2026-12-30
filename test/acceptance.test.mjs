@@ -5,7 +5,7 @@ import path from 'node:path';
 import { scenario, ticket, read } from './helpers.mjs';
 import { requirements, acceptanceInstructions } from '../src/requirements.mjs';
 import { commandEvidence, checkDelivery } from '../src/acceptance.mjs';
-import { evaluateReport } from '../src/outcome.mjs';
+import { evaluateReport, hasCompletionTag } from '../src/outcome.mjs';
 
 const windows = { skip: process.platform !== 'win32' && '需要 Windows PowerShell' };
 const evaluate = (plan, report, extra = {}) => evaluateReport({
@@ -185,4 +185,33 @@ test('仅报告完成和文件路径时无法确认，独占一行的完成标�
   }
   assert.equal(s.jobs().length, 3);
   assert.equal(fs.readFileSync(path.join(s.workspace, 'calls.jsonl'), 'utf8').trim().split('\n').length, 3);
+});
+
+test('缺少完成标签时展示脱敏的原始回复摘录，空回复给出明确提示且不猜关键词判完成', () => {
+  const job = { plan: '修改项目', directory: process.cwd() };
+  const untagged = evaluateReport(job, '已完成全部工作但没有结构化标签。Bearer sk-1234567890abcdef', true);
+  assert.equal(untagged.status, 'unknown');
+  assert.match(untagged.problem, /未收到明确的完成报告/);
+  assert.match(untagged.summary, /^\[WARNING\] 模型原始回复摘录 · /);
+  assert.match(untagged.summary, /已完成全部工作/);
+  assert.doesNotMatch(untagged.summary, /sk-1234567890abcdef/);
+  assert.match(untagged.summary, /\[REDACTED\]/);
+  const control = evaluateReport(job, '第一行\u0007\u001b[31m\u0000第二行', true);
+  assert.equal(control.status, 'unknown');
+  assert.doesNotMatch(control.summary, /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/);
+  const long = evaluateReport(job, '长'.repeat(800), true);
+  assert.equal(long.status, 'unknown');
+  assert.ok(long.summary.length <= '[WARNING] 模型原始回复摘录 · '.length + 400);
+  const empty = evaluateReport(job, '   \n', true);
+  assert.equal(empty.status, 'unknown');
+  assert.equal(empty.problem, '执行器正常退出但未输出最终回复，请查看任务记录。');
+  for (const text of [
+    '[SUCCESS] 完成', '[成功] 完成', '[ERROR] 失败', '[错误] 失败',
+    '[UNCHECKED] 缺设备', '[未核实] 缺设备', '- **[SUCCESS]** 完成', '[CHECK 1] 自检通过\n[SUCCESS] 完成',
+  ]) assert.equal(hasCompletionTag(text, { externalReview: false }), true, text);
+  for (const text of ['处理中', '[WARNING] 未检查', '说明中出现 [SUCCESS] 完成', '', '   \n']) {
+    assert.equal(hasCompletionTag(text, { externalReview: false }), false, text);
+  }
+  assert.equal(hasCompletionTag('```\n[SUCCESS] 完成\n```', { externalReview: true }), false);
+  assert.equal(hasCompletionTag('```\n[SUCCESS] 完成\n```', { externalReview: false }), true);
 });

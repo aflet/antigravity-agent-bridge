@@ -83,6 +83,13 @@ export function activityTracker(engine) {
       }
       case 'reasoning': label = '分析任务'; break;
       case 'text': label = '生成回复'; break;
+      case 'follow_up':
+        if (state.current !== '补齐完成报告') state.followUpPrevious = state.current;
+        label = '补齐完成报告'; break;
+      case 'follow_up_cancelled':
+        if (state.followUpPrevious) state.current = state.followUpPrevious;
+        delete state.followUpPrevious;
+        return true;
       case 'error': label = '收到执行错误'; break;
       default: return false;
     }

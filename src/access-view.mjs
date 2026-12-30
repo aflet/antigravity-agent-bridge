@@ -30,7 +30,8 @@ export function runAccess(choice, binding, request, valid, change, draw, decline
   directory.value = directory.title = current.workspace;
   directory.autocomplete = 'off';
   const mode = node('select', 'run-mode');
-  const modes = { smart: t('智能授权', 'Smart'), strict: t('严格模式', 'Strict'), ask: t('逐次确认', 'Ask each time') };
+  const modes = { smart: t('智能授权', 'Smart'), strict: t('严格模式', 'Strict'), ask: t('逐次确认', 'Ask each time'),
+    workspace: t('本次放行工作区操作', 'Allow workspace actions (this run)') };
   for (const [value, label] of Object.entries(modes)) mode.append(new Option(label, value));
   mode.value = choice.permissionMode ?? 'smart';
   for (const [control, name] of [[directory, t('工作目录', 'Working directory')], [mode, t('权限模式', 'Permission mode')]]) {
@@ -150,6 +151,8 @@ export function runAccess(choice, binding, request, valid, change, draw, decline
     extras.hidden = strict;
     hint.textContent = strict ? t('执行器请求额外权限时自动拒绝。', 'Automatically deny extra permissions.')
       : mode.value === 'ask' ? t('执行器发来的每项权限请求都需确认。', 'Confirm each permission request from the executor.')
+      : mode.value === 'workspace' ? t('本次任务自动放行工作区内的常规命令和文件修改。高危命令、越界路径、敏感文件和测试代码限制仍需确认或拦截。',
+        'Allow regular workspace commands and file edits for this run. High-risk commands, outside paths, sensitive files and test-code limits still require confirmation or are blocked.')
       : t('授权范围内的普通文件可直接读取，其他额外请求需确认。', 'Allow ordinary file reads in scope. Confirm other requests.');
     const folders = access.suggestions.filter(path => normalize(path) !== base);
     const buttons = folders.map(path => action(t('切换到 ', 'Switch to ') + path, 'choice-link', () => edit(path)));
@@ -350,10 +353,23 @@ export function showPermission(host, request, job, finish) {
         'Repeat this command only while the script stays unchanged. Changes require confirmation. Permission expires when the task ends.')
       : t('本次任务内可重复覆盖此临时脚本，不含运行权限。任务结束后授权失效。',
         'Allow repeated overwrites of this temporary script only. Running it requires separate permission. Access expires when the task ends.')));
-  } else if (!info.reusable) {
+  } else if (!info.reusable && !info.taskGrant && !info.taskDir) {
     root.append(node('div', 'muted', info.sandbox
       ? t('更改沙箱权限需要逐次确认。', 'Changes to sandbox permissions require confirmation each time.')
       : t('此操作需要逐次确认，授权不会沿用。', 'This operation requires confirmation each time. Permission will not be saved.')));
+  }
+  if (info.taskGrant === 'commands') {
+    root.append(node('div', 'muted', t('本次任务内自动放行工作区内的常规命令，任务结束后失效。高危命令、越界路径和敏感文件仍需确认。',
+      'Allow regular workspace commands for this task only. High-risk commands, outside paths and sensitive files still require confirmation.')));
+  }
+  if (info.taskGrant === 'edits') {
+    root.append(node('div', 'muted', t('本次任务内自动放行工作区内和工作区临时目录中的文件修改，任务结束后失效。敏感文件和越界路径仍需确认。',
+      'Allow file edits inside the workspace and task temp folder for this task only. Sensitive files and outside paths still require confirmation.')));
+  }
+  if (info.taskDir) {
+    root.append(node('div', 'muted', t('本次任务内允许读取此目录（含子目录），任务结束后失效。敏感文件仍需确认。',
+      'Allow reading this folder and its subfolders for this task only. Sensitive files still require confirmation.')));
+    if (!info.paths.includes(info.taskDir)) root.append(node('code', '', info.taskDir));
   }
   const deadline = new Date(info.expiresAt).toLocaleTimeString();
   root.append(node('div', 'muted', t(deadline + ' 前未确认将拒绝此操作。', 'Automatically denied at ' + deadline + '.')));
@@ -381,6 +397,9 @@ export function showPermission(host, request, job, finish) {
   if (info.rule) add('block', t('总是拒绝', 'Always deny'), 'utility danger');
   if (info.reusable) add('task', info.kind === 'read'
     ? t('本次任务允许读取此文件', 'Allow this file for this task') : t('本次任务允许', 'Allow for this task'), 'utility');
+  if (info.taskGrant === 'commands') add('task_commands', t('本次任务允许工作区命令', 'Allow workspace commands for this task'), 'utility');
+  if (info.taskGrant === 'edits') add('task_edits', t('本次任务允许工作区文件修改', 'Allow workspace edits for this task'), 'utility');
+  if (info.taskDir) add('task_dir', t('本次任务允许读取此目录', 'Allow reading this folder for this task'), 'utility');
   if (info.rule) add('always', t('总是允许', 'Always allow'), 'utility');
   add('once', t('仅允许一次', 'Allow once'), 'primary');
   host.replaceChildren(root);

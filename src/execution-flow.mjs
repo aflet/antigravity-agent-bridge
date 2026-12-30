@@ -234,7 +234,7 @@ export function createExecutionFlow({ dataRoot, settings, tasks, choices, getCar
     if (resolved.outputPaths?.length) resolved.realTargets = resolveTargets(resolved, true);
     const previous = !changed && retryOf && loadJob(retryOf);
     const base = previous?.engine === engine ? previous : config;
-    const configSource = changed || permissionMode !== record.options.permissionMode || scope.length ? 'once'
+    const configSource = changed || permissionMode !== record.options.permissionMode || permissionMode === 'workspace' || scope.length ? 'once'
       : sameSelection(selection, options.defaults[options.engine]) ? options.source
       : sameSelection(selection, options.saved) ? 'conversation' : 'once';
     const job = { ...resolved, engine, configSource,

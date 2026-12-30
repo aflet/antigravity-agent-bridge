@@ -75,7 +75,7 @@ export function inactivity(job, now = Date.now()) {
 // translate a path, tool output, model name or an arbitrary user-supplied string.
 const activityLabels = new Map([
   ['等待 Claude Code 响应', 'Waiting for Claude Code'], ['等待 OpenCode 响应', 'Waiting for OpenCode'], ['等待 DeepSeek Harness 响应', 'Waiting for DeepSeek Harness'],
-  ['分析任务', 'Analyzing task'], ['生成回复', 'Generating response'], ['收到执行错误', 'Execution error'],
+  ['分析任务', 'Analyzing task'], ['生成回复', 'Generating response'], ['补齐完成报告', 'Completing report'], ['收到执行错误', 'Execution error'],
 ]);
 for (const [label, active, action] of [
   ['读取文件', 'Reading file', 'File read'], ['编辑文件', 'Editing file', 'File edit'],

@@ -199,3 +199,59 @@ test('ACP 建会话卡住时可停止，忽略取消的引擎也能释放工作�
     await a.close();
   }
 });
+
+test('ACP 首次无标签回复在同一会话自动补催一次并采用带标签结果', windows, async t => {
+  const s = scenario(t);
+  s.env.ACP_TRACE = path.join(s.data, 'trace');
+  const a = await s.start();
+  await a.settings({ enabled: true });
+  const done = await a.until(ticket(await a.delegate('probe followup-success')), 'done');
+  assert.equal(done.exitCode, 0);
+  assert.equal(done.summary, '[SUCCESS] 补催完成');
+  const trace = fs.readFileSync(s.env.ACP_TRACE, 'utf8').trim().split('\n');
+  assert.equal(trace.filter(line => line === 'session/prompt').length, 2);
+  assert.ok(done.activity.events.some(event => event.label === '补齐完成报告'));
+});
+
+test('ACP 补催后仍无标签、二次回复为空或二次调用异常时保留首次回复并降级为 unknown', windows, async t => {
+  for (const [plan, expected] of [
+    ['probe followup-silent', '仍未标记的第二次回复'],
+    ['probe followup-tool-empty', '已完成但未标记'],
+    ['probe followup-error', '已完成但未标记'],
+  ]) {
+    const s = scenario(t);
+    s.env.ACP_TRACE = path.join(s.data, 'trace');
+    const a = await s.start();
+    await a.settings({ enabled: true });
+    const state = await a.until(ticket(await a.delegate(plan)), 'unknown');
+    assert.equal(state.exitCode, 0, plan);
+    assert.match(state.problem, /未收到明确的完成报告/, plan);
+    assert.match(state.summary, /^\[WARNING\] 模型原始回复摘录 · /, plan);
+    assert.ok(state.summary.includes(expected), plan + ' ' + state.summary);
+    const trace = fs.readFileSync(s.env.ACP_TRACE, 'utf8').trim().split('\n');
+    assert.equal(trace.filter(line => line === 'session/prompt').length, 2, plan);
+    await a.close();
+  }
+});
+
+test('已有完成标签或禁写违规时不触发自动补催', windows, async t => {
+  const tagged = scenario(t);
+  tagged.env.ACP_TRACE = path.join(tagged.data, 'tagged-trace');
+  const a = await tagged.start();
+  await a.settings({ enabled: true });
+  assert.equal((await a.until(ticket(await a.delegate('普通任务')), 'done')).exitCode, 0);
+  const taggedTrace = fs.readFileSync(tagged.env.ACP_TRACE, 'utf8').trim().split('\n');
+  assert.equal(taggedTrace.filter(line => line === 'session/prompt').length, 1);
+  await a.close();
+
+  const violation = scenario(t);
+  violation.env.ACP_TRACE = path.join(violation.data, 'violation-trace');
+  const b = await violation.start();
+  await b.settings({ enabled: true });
+  const failed = await b.until(ticket(await b.delegate('observed inline test untagged\n不要写测试代码。')), 'failed');
+  assert.equal(failed.activity.testViolation, true);
+  assert.match(failed.problem, /违反禁写测试代码/);
+  const trace = fs.readFileSync(violation.env.ACP_TRACE, 'utf8').trim().split('\n');
+  assert.equal(trace.filter(line => line === 'session/prompt').length, 1);
+  await b.close();
+});

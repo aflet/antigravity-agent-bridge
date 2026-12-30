@@ -79,7 +79,7 @@ export async function listClaudeModels({ workspace = homedir(), claudeModel } = 
   return result.catalog;
 }
 
-export async function runAcp(job, { env, prompt, signal, onChild, onStage, observe, catalogOnly = false }) {
+export async function runAcp(job, { env, prompt, signal, onChild, onStage, observe, catalogOnly = false, shouldFollowUp, followUpPrompt }) {
   signal.throwIfAborted();
   const { file, args, options, meta } = await executorAdapters[job.engine].launch({
     ...job, env, signal, catalogOnly, stopRequested: () => signal.aborted,
@@ -94,6 +94,7 @@ export async function runAcp(job, { env, prompt, signal, onChild, onStage, obser
   let canClose = false;
   let pending = false;
   let events;
+  let report;
   let error;
   let cancelTimer;
   const app = client({ name: 'agent-bridge' });
@@ -152,6 +153,28 @@ export async function runAcp(job, { env, prompt, signal, onChild, onStage, obser
       const known = ['max_tokens', 'max_turn_requests', 'refusal', 'cancelled'].includes(response.stopReason);
       throw new TaskError(engineName(job.engine) + ' ACP 任务未完成，结束原因 ' + (known ? response.stopReason : 'unknown') + '。');
     }
+    report = events.report();
+    let followUp = false;
+    if (!catalogOnly && !signal.aborted && !(job.stopRequest && existsSync(job.stopRequest)) &&
+        !permissions.problem() && !report.tooLong && typeof shouldFollowUp === 'function' &&
+        typeof followUpPrompt === 'string' && followUpPrompt.trim()) {
+      try { followUp = shouldFollowUp(report) === true; } catch { followUp = false; }
+    }
+    if (followUp) {
+      // One short continuation in the same session. Any failure, timeout,
+      // early stop or empty second reply keeps the first valid reply intact.
+      observe({ type: 'follow_up' });
+      events = acpEvents(sessionId, observe);
+      let continuedAccepted = false;
+      try {
+        const continued = await request(session.prompt, { sessionId, prompt: [{ type: 'text', text: followUpPrompt }] });
+        if (continued.stopReason === 'end_turn') {
+          const next = events.report();
+          if (next.text.trim() && !next.tooLong) { report = next; continuedAccepted = true; }
+        }
+      } catch { /* Keep the first valid reply when the optional follow-up fails. */ }
+      if (!continuedAccepted) observe({ type: 'follow_up_cancelled' });
+    }
   } catch (cause) {
     if (!events) onStage?.('interrupted');
     error = cause;
@@ -175,5 +198,5 @@ export async function runAcp(job, { env, prompt, signal, onChild, onStage, obser
   if (error || status.code !== 0 || status.reason) {
     return { exitCode: status.code, problem: permissions.problem() || acpFailure(job.engine, error, stderr, phase) };
   }
-  return { exitCode: status.code, ...events.report(), permissionProblem: permissions.problem() };
+  return { exitCode: status.code, ...(report ?? events.report()), permissionProblem: permissions.problem() };
 }

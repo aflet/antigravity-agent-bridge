@@ -10,7 +10,7 @@ import { checkPath, managedChecksSchema } from './execution-flow.mjs';
 import { listRules, revokeRule, withRuleWrite } from './permission-rules.mjs';
 import { decidePermission } from './permissions.mjs';
 import { maxLimit } from './queue.mjs';
-import { engineSchema, permissionSchema, localDirectory } from './server-settings.mjs';
+import { engineSchema, taskPermissionSchema, localDirectory } from './server-settings.mjs';
 import { appOnly, handle, respond, uri } from './server-tools.mjs';
 import { editableChecksSchema } from './task-manager.mjs';
 import { jobTicket, ticketSchema } from './task-records.mjs';
@@ -26,7 +26,7 @@ const selectionSchema = z.object({
 }).strict();
 
 const accessSchema = z.object({
-  workspace: checkPath, permissionMode: permissionSchema,
+  workspace: checkPath, permissionMode: taskPermissionSchema,
   readPaths: z.array(checkPath).max(24).default([]),
   readPreview: z.array(z.object({ path: checkPath, directory: z.boolean() }).strict()).max(24).optional(),
   rememberReads: z.boolean().optional(),
@@ -274,7 +274,7 @@ export function registerExecutionTools(server, {
   registerAppTool(server, 'opencode_permission', {
     description: 'Decide one pending operation from the bound conversation or task manager.',
     inputSchema: { ticket: ticketSchema, token: ticketSchema, conversationId: ticketSchema.optional(),
-      decision: z.enum(['deny', 'once', 'task', 'always', 'block']) },
+      decision: z.enum(['deny', 'once', 'task', 'task_commands', 'task_edits', 'task_dir', 'always', 'block']) },
     annotations: { destructiveHint: false, openWorldHint: true }, _meta: appOnly,
   }, handle(args => {
     const job = loadJob(args.ticket);

@@ -51,8 +51,11 @@ export function pendingPermission(directory) {
 export function decidePermission(job, { token, decision, conversationId }) {
   const current = pendingPermission(job.directory);
   if (!current || current.token !== token || (job.conversationId ?? '') !== (conversationId ?? '') ||
-      !['deny', 'once', 'task', 'always', 'block'].includes(decision) ||
+      !['deny', 'once', 'task', 'task_commands', 'task_edits', 'task_dir', 'always', 'block'].includes(decision) ||
       (decision === 'task' && !current.reusable) ||
+      (decision === 'task_commands' && current.taskGrant !== 'commands') ||
+      (decision === 'task_edits' && current.taskGrant !== 'edits') ||
+      (decision === 'task_dir' && !current.taskDir) ||
       (['always', 'block'].includes(decision) && !current.rule)) throw new Error('授权已处理、已失效或不属于当前会话。');
   const answer = decisionFile(job.directory, token);
   // Share the exclusive staging name across windows. The worker can consume
@@ -95,10 +98,11 @@ export function permissionController(job, { lifetime = 300_000 } = {}) {
 
     const token = randomUUID();
     const expiresAt = Date.now() + lifetime;
-    const { reusable, rule, taskScope, scriptPath } = result;
+    const { reusable, rule, taskScope, scriptPath, taskGrant, taskDir } = result;
     const file = pendingFile(job.directory);
     const answer = decisionFile(job.directory, token);
-    writeWorkerJson(file, { ...info, token, expiresAt, reusable, rule, taskScope, scriptPath, conversationId: job.conversationId });
+    writeWorkerJson(file, { ...info, token, expiresAt, reusable, rule, taskScope, scriptPath,
+      ...(taskGrant && { taskGrant }), ...(taskDir && { taskDir }), conversationId: job.conversationId });
     try {
       while (active()) {
         if (Date.now() >= expiresAt) return deny('等待权限确认超时，已拒绝本次操作');

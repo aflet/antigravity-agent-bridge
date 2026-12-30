@@ -64,6 +64,26 @@ function simulate(html, version, keepOpen) {
       { index: 2, name: '测试', command: 'npm.cmd test -- --runInBand', timeoutSeconds: 60, alreadyDefault: true },
     ],
   };
+  const permissionCard = (ticket, overrides) => ({ ...job, ticket, status: 'running', finishedAt: null, canStop: true,
+    plan: '检查工作区：' + ticket,
+    permission: { token: 'request-1', workspace, conversationId, paths: [], expiresAt: Date.now() + 300_000,
+      kind: 'execute', command: 'npm test -- ' + 'verylongargument'.repeat(25), reusable: true,
+      rule: { kind: 'execute', engine: 'dsh' }, ...overrides } });
+  const choiceDefaults = {
+    opencode: { engine: 'opencode', model: 'studio/auto/flash-preview-v1.0', effort: 'max' },
+    claude: { engine: 'claude', model: '', effort: 'low' },
+    dsh: { engine: 'dsh', model: 'magpie/auto/deepseek-v4.1-flash', effort: 'max' },
+  };
+  const choiceJob = (language, width) => ({
+    ticket: 'choice-job-' + width, status: 'awaiting_confirmation', language,
+    plan: '检查工作区并整理结果',
+    choice: {
+      token: 'choice-token-' + width, conversationId, workspace, goal: '检查工作区并整理结果',
+      source: 'project', engine: 'dsh', defaults: choiceDefaults, expiresAt: Date.now() + 300_000,
+      access: { recommended: workspace, suggestions: [workspace], inputPaths: [workspace.toLowerCase()], inputs: [],
+        output: workspace + '\\opencode-output', targets: [], commands: [] },
+    },
+  });
   const data = {
     opencode_switch: { enabled: true, outputDirectory: '', model: 'studio/auto/flash-preview-v1.0#max', pluginVersion: version,
       claudeMaxOutputTokens: 128000, dshMaxOutputTokens: 128000, opencodeMaxOutputTokens: 128000, last: { status: 'done', exitCode: 0 } },
@@ -78,10 +98,12 @@ function simulate(html, version, keepOpen) {
       { id: 'rule-2', workspace: workspace + '/' + 'nested-project'.repeat(14), effect: 'deny',
         kind: 'directory', value: 'D:/exports/' + 'long-directory'.repeat(12), createdAt: Date.now() },
     ] },
-    opencode_tasks: { items: [{ ...job, status: 'running', finishedAt: null, canStop: true,
-      permission: { token: 'request-1', workspace, conversationId, paths: [], expiresAt: Date.now() + 300_000,
-        kind: 'execute', command: 'npm test -- ' + 'verylongargument'.repeat(25), reusable: true,
-        rule: { kind: 'execute', engine: 'dsh' } } }], limit: 3 },
+    opencode_tasks: { items: [
+      permissionCard(job.ticket, { taskGrant: 'commands' }),
+      permissionCard('local-demo-2', { kind: 'edit', command: '', paths: ['D:\\projects\\示例工程\\notes.txt'], taskGrant: 'edits' }),
+      permissionCard('local-demo-3', { kind: 'read', command: '', reusable: true, rule: undefined,
+        paths: ['D:\\docs\\参考资料\\manual.txt'], taskDir: 'D:\\docs\\参考资料', taskGrant: undefined }),
+    ], limit: 3 },
     opencode_history: { items: [job, { ...job, engine: 'opencode', ticket: 'b', status: 'failed', plan: '长标题'.repeat(30),
       summary: '', exitCode: 1, acceptance: undefined, canRetry: true, retryEngine: 'dsh' }], page: 1, pages: 1, total: 2,
       conversations: [{ conversationId, title: '示例会话', conversationTitle: '示例会话' }] },
@@ -152,8 +174,10 @@ function simulate(html, version, keepOpen) {
         } });
       }
       else if (info.chat) send({ method: 'ui/notifications/tool-result', params: {
-        content: [{ type: 'text', text: '后台任务已登记' }],
-        structuredContent: { status: 'accepted', ticket: job.ticket, message: '后台任务已登记' },
+        content: [{ type: 'text', text: info.awaiting ? '待确认本次会话配置' : '后台任务已登记' }],
+        structuredContent: info.awaiting
+          ? { status: 'awaiting_confirmation', ticket: 'choice-job', message: '待确认本次会话配置' }
+          : { status: 'accepted', ticket: job.ticket, message: '后台任务已登记' },
       } });
       else send({ method: 'ui/notifications/tool-result', params: { content: [], _meta: { opencodePanel: 'test' } } });
     } else if (msg.method === 'tools/call') {
@@ -178,9 +202,13 @@ function simulate(html, version, keepOpen) {
           language: info.language ?? 'zh-CN', dshModel: info.dshModel, dshEffort: info.dshEffort, dshTeam: info.dshTeam } } });
         return;
       }
-      if (info.chat && !info.sessionConfig &&
+      if (info.chat && !info.sessionConfig && !info.awaiting &&
           ['opencode_job_session_config', 'opencode_list_models', 'opencode_conversation'].includes(msg.params.name))
         errors.push('task card requested conversation settings');
+      if (msg.params.name === 'opencode_execution_preview') {
+        send({ id: msg.id, result: { content: [], structuredContent: { harnessAcl: 'ok' } } });
+        return;
+      }
       if (msg.params.name === 'opencode_history') {
         const all = data.opencode_history;
         const filter = msg.params.arguments.conversationId;
@@ -303,6 +331,11 @@ function simulate(html, version, keepOpen) {
         } } });
         return;
       }
+      if (msg.params.name === 'opencode_job_status' && info.awaiting) {
+        send({ id: msg.id, result: { content: [], structuredContent:
+          choiceJob(info.language ?? 'zh-CN', info.el.width) } });
+        return;
+      }
       if (msg.params.name === 'opencode_job_status' && info.failedChecks) {
         send({ id: msg.id, result: { content: [], structuredContent: {
           ...checkJob, ticket: job.ticket, language: info.language ?? 'zh-CN' } } });
@@ -332,13 +365,13 @@ function simulate(html, version, keepOpen) {
       send({ id: msg.id, result: { content: [], structuredContent: state } });
     }
   });
-  function frame(width, theme, chat = false, messages = true, sessionConfig = false) {
+  function frame(width, theme, chat = false, messages = true, sessionConfig = false, extra = {}) {
     const el = document.createElement('iframe');
     el.width = width;
     el.height = chat ? 245 : 576;
     el.style.background = theme === 'dark' ? '#111317' : '#fff';
     document.body.append(el);
-    frames.set(el.contentWindow, { theme, chat, messages, sessionConfig, el });
+    frames.set(el.contentWindow, { theme, chat, messages, sessionConfig, el, ...extra });
     const doc = el.contentDocument;
     doc.open();
     doc.write(html);
@@ -347,6 +380,11 @@ function simulate(html, version, keepOpen) {
   }
   const panels = [frame(426, 'dark'), frame(320, 'light', false, false), frame(270, 'dark')];
   const chatFrame = frame(644, 'dark', true);
+  const choiceFrames = [
+    { el: frame(426, 'dark', true, true, false, { awaiting: true, language: 'zh-CN' }), language: 'zh-CN' },
+    { el: frame(320, 'light', true, true, false, { awaiting: true, language: 'en' }), language: 'en' },
+    { el: frame(270, 'dark', true, true, false, { awaiting: true, language: 'zh-CN' }), language: 'zh-CN' },
+  ];
   const byId = (el, id) => el.contentDocument.getElementById(id);
   const verify = (el, expected) => {
     const doc = el.contentDocument;
@@ -484,6 +522,29 @@ function simulate(html, version, keepOpen) {
     const hostCollapse = verifyHostCollapse();
     for (let n = 0; n < 25 && (!panels.every((el) => byId(el, 'plugin-current').textContent) ||
         byId(chatFrame, 'last').dataset.state !== 'running'); n++) await wait();
+    for (let n = 0; n < 40 && !choiceFrames.every(({ el }) => {
+      const view = byId(el, 'execution-choice');
+      return view?.querySelector('.run-access') && view.querySelector('.run-mode')?.options.length >= 4;
+    }); n++) await wait();
+    for (const { el, language } of choiceFrames) {
+      verify(el, 'execution-choice');
+      const view = byId(el, 'execution-choice');
+      const mode = view.querySelector('.run-mode');
+      const option = mode && [...mode.options].find(item => item.value === 'workspace');
+      const expected = language === 'en' ? 'Allow workspace actions (this run)' : '本次放行工作区操作';
+      if (!option || option.textContent !== expected || view.scrollWidth > view.clientWidth) {
+        errors.push('workspace choice option ' + el.width);
+      }
+      if (mode) {
+        mode.value = 'workspace';
+        mode.dispatchEvent(new Event('change'));
+      }
+      const hint = language === 'en' ? 'High-risk commands' : '高危命令';
+      if (!view.textContent.includes(hint) || view.scrollWidth > view.clientWidth) {
+        errors.push('workspace choice hint ' + el.width);
+      }
+      verify(el, 'execution-choice');
+    }
     verify(chatFrame, 'stop-run');
     const checkActivity = () => {
       verify(chatFrame, 'activity-events');
@@ -503,7 +564,8 @@ function simulate(html, version, keepOpen) {
     for (let n = 0; n < 25 && byId(chatFrame, 'last').dataset.state !== 'stopped'; n++) await wait();
     if (byId(chatFrame, 'last').dataset.state !== 'stopped' || !byId(chatFrame, 'stop-run').hidden) errors.push('inline stopped');
     checkActivity();
-    for (const { el, chat } of frames.values()) {
+    for (const { el, chat, awaiting } of frames.values()) {
+      if (awaiting) continue;
       verify(el, chat ? 'run-result' : 'execution-model');
       if (!chat && byId(el, 'plugin-current').textContent !== 'v' + version) errors.push('version');
       if (!chat) {
@@ -830,6 +892,15 @@ function simulate(html, version, keepOpen) {
         if (!details?.open || !code?.clientWidth || code.scrollWidth > code.clientWidth) errors.push('permission command wrap');
         details?.querySelector('summary').click();
         if (details?.open) errors.push('permission command collapse');
+        const list = byId(el, 'task-list');
+        const cards = [...list.querySelectorAll('.run-permission')];
+        if (cards.length < 3 ||
+            !list.textContent.includes('本次任务允许工作区命令') ||
+            !list.textContent.includes('本次任务允许工作区文件修改') ||
+            !list.textContent.includes('本次任务允许读取此目录') ||
+            cards.some(card => card.scrollWidth > card.clientWidth)) {
+          errors.push('workspace permission cards ' + el.width);
+        }
       }
       if (id === 'nav-history') {
         for (const el of panels) {

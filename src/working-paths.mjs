@@ -6,6 +6,34 @@ import path from 'node:path';
 // Use the same exclusions for preselected inputs and reusable ACP reads.
 export const sensitivePath = /(?:^|[\\/])(?:\.[^\\/]+|credentials?|secrets?|id_[a-z0-9_]+|AppData(?![\\/]Local[\\/]Temp[\\/])|Windows|ProgramData|Program Files(?: \(x86\))?|System Volume Information)(?:[.\\/]|$)|\.(?:pem|key|pfx|kdbx|p12|ppk|jks)$/i;
 
+export function sensitiveTarget(value, roots = []) {
+  if (typeof value !== 'string' || !value) return true;
+  for (const root of roots) {
+    if (root && localPath(root) && within(root, value)) {
+      const relative = path.relative(root, value);
+      return Boolean(relative) && sensitivePath.test(relative);
+    }
+  }
+  if (localPath(value)) {
+    const bases = [];
+    for (const base of [tmpdir(), homedir()]) {
+      if (!localPath(base)) continue;
+      bases.push(base);
+      try {
+        const real = realpathSync.native(base);
+        if (real !== base && localPath(real)) bases.push(real);
+      } catch { /* Keep the declared base. */ }
+    }
+    for (const base of bases) {
+      if (within(base, value)) {
+        const relative = path.relative(base, value);
+        return Boolean(relative) && sensitivePath.test(relative);
+      }
+    }
+  }
+  return sensitivePath.test(value);
+}
+
 export function localPath(value) {
   return typeof value === 'string' && path.isAbsolute(value) && !/[\p{Cc}\p{Cf}]/u.test(value) &&
     (process.platform !== 'win32' || (/^[a-z]:[\\/]/i.test(value) && !/[:*?"<>|]/.test(value.slice(2))));
@@ -37,11 +65,11 @@ function broadDirectory(folder) {
 
 // Preserve the exact declared file or folder. Neither a parent of a file
 // nor a junction target can acquire a grant by being suggested on a card.
-function readCandidate(value) {
-  if (!localPath(value) || sensitivePath.test(value)) return;
+function readCandidate(value, roots = []) {
+  if (!localPath(value) || sensitiveTarget(value, roots)) return;
   try {
     const actual = existing(value);
-    if (!samePath(actual, value) || sensitivePath.test(actual)) return;
+    if (!samePath(actual, value) || sensitiveTarget(actual, roots)) return;
     const info = statSync(actual);
     if (info.isDirectory() ? broadDirectory(actual) : !info.isFile()) return;
     return { path: actual, directory: info.isDirectory() };
@@ -111,7 +139,7 @@ export function pathHints(task) {
     if (unambiguous) {
       const reads = new Map();
       for (const value of task.inputPaths) {
-        const entry = readCandidate(value);
+        const entry = readCandidate(value, [task.workspace, workspace]);
         if (!entry || within(workspace, entry.path) || within(entry.path, workspace) ||
             targets.some(file => within(entry.path, file))) continue;
         reads.set(entry.path, entry);
@@ -129,7 +157,7 @@ export function initialWorkspace(task, recommended) {
   const outputs = task.outputPaths ?? [];
   if (task.suggestedWorkspace) {
     if (!recommended || !samePath(task.suggestedWorkspace, recommended) ||
-        within(recommended, task.workspace) || broadDirectory(recommended) || sensitivePath.test(recommended)) return;
+        within(recommended, task.workspace) || broadDirectory(recommended) || sensitiveTarget(recommended)) return;
     if (outputs.some(file => path.isAbsolute(file) && (!localPath(file) || !within(recommended, file)))) return;
     return recommended;
   }
@@ -142,10 +170,10 @@ export function initialWorkspace(task, recommended) {
   if (within(task.workspace, folder) || within(folder, task.workspace) || within(task.outputDirectory, folder) ||
       !outputs.every(file => samePath(path.dirname(file), folder)) ||
       (task.inputPaths ?? []).some(file => !localPath(file) ||
-        (!within(folder, file) && (!readCandidate(file) || within(file, folder))))) return;
+        (!within(folder, file) && (!readCandidate(file, [folder, task.workspace]) || within(file, folder))))) return;
   try {
     const actual = projectDirectory(folder);
-    if (!broadDirectory(actual) && !sensitivePath.test(actual) && samePath(actual, folder)) return actual;
+    if (!broadDirectory(actual) && !sensitiveTarget(actual) && samePath(actual, folder)) return actual;
   } catch { /* Keep unavailable destinations editable. */ }
 }
 

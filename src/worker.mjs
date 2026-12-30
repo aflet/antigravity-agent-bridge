@@ -1,9 +1,9 @@
-import { executionPrompt } from './delivery-prompt.mjs';
+import { executionPrompt, completionFollowUpPrompt } from './delivery-prompt.mjs';
 import { createWriteStream, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { cleanupJob, createScratch, loadJob, readJson, writeWorkerJson } from './jobs.mjs';
 import { assertSafeCheckCommand } from './check-command.mjs';
-import { evaluateReport } from './outcome.mjs';
+import { evaluateReport, hasCompletionTag } from './outcome.mjs';
 import { commandEvidence } from './acceptance.mjs';
 import { applyProjectVerification, projectCommandEvidence, verifyProject } from './project-verifier.mjs';
 import { plannedCheckEvidence, plannedCheckSummary, runPlannedChecks } from './planned-checks.mjs';
@@ -108,6 +108,12 @@ async function run(job) {
         updateProgress();
       },
       prompt: executionPrompt(job, readFileSync(job.planFile, 'utf8')),
+      followUpPrompt: completionFollowUpPrompt(),
+      shouldFollowUp(report) {
+        monitor.read();
+        return !sandboxFailure && !activity.state.testViolation && !monitor.problem() &&
+          !hasCompletionTag(report.text, { externalReview: job.reviewOwner === 'antigravity' });
+      },
     });
     active.exitCode = response.exitCode;
     monitor.read(true);

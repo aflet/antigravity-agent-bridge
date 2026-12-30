@@ -1,8 +1,141 @@
-import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { ownsScratch } from './jobs.mjs';
-import { localPath, samePath, sensitivePath as sensitive, within } from './working-paths.mjs';
+import { localPath, samePath, sensitivePath as sensitive, sensitiveTarget, within } from './working-paths.mjs';
+
+function broadDirectory(folder) {
+  return samePath(folder, path.parse(folder).root) || samePath(folder, homedir()) || samePath(folder, tmpdir()) ||
+    /^[a-z]:[\\/]Users(?:[\\/][^\\/]+)?$/i.test(folder);
+}
+
+function scratchOwned(job) {
+  return Boolean(job.scratch && ownsScratch(job));
+}
+
+function relativeSensitive(target, root) {
+  if (!within(root, target)) return true;
+  const relative = path.relative(root, target);
+  return Boolean(relative) && sensitive.test(relative);
+}
+
+function sensitiveOutside(target, workspace) {
+  const a = workspace.split(/[\\/]+/).filter(Boolean).map(part => part.toLowerCase());
+  const b = target.split(/[\\/]+/).filter(Boolean).map(part => part.toLowerCase());
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) ++i;
+  const rest = b.slice(i).join('/');
+  return Boolean(rest) && sensitive.test(rest);
+}
+
+function safeContained(value, roots, reals, { allowDirectory = false } = {}) {
+  if (typeof value !== 'string' || !value || /[\p{Cc}\p{Cf}]/u.test(value)) return false;
+  if (value.split(/[\\/]/).includes('..')) return false;
+  if (!path.isAbsolute(value) && sensitive.test(value)) return false;
+  if (!path.isAbsolute(value) && /^[a-z]:/i.test(value)) return false;
+  const target = path.isAbsolute(value) ? value : path.resolve(roots[0], value);
+  if (!localPath(target)) return false;
+  const rootIndex = roots.findIndex(root => within(root, target));
+  if (rootIndex < 0 || relativeSensitive(target, roots[rootIndex])) return false;
+  try {
+    let probe = target;
+    while (!existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) return false;
+      probe = parent;
+    }
+    const realProbe = realpathSync.native(probe);
+    if (!localPath(realProbe)) return false;
+    const realIndex = reals.findIndex(root => within(root, realProbe));
+    if (realIndex < 0 || relativeSensitive(realProbe, reals[realIndex])) return false;
+    if (existsSync(target)) {
+      const info = statSync(target);
+      if (info.isDirectory() && !allowDirectory) return false;
+      const realTarget = realpathSync.native(target);
+      if (!localPath(realTarget)) return false;
+      const targetIndex = reals.findIndex(root => within(root, realTarget));
+      if (targetIndex < 0 || relativeSensitive(realTarget, reals[targetIndex])) return false;
+    }
+  } catch { return false; }
+  return true;
+}
+
+function editTargets(call) {
+  const values = [];
+  const add = value => { if (typeof value === 'string' && value) values.push(value); };
+  if (Array.isArray(call.filePaths)) for (const value of call.filePaths) add(value);
+  add(call.filePath);
+  add(call.edit?.file);
+  if (Array.isArray(call.locations)) for (const location of call.locations) add(location?.path);
+  if (Array.isArray(call.content)) for (const block of call.content) add(block?.path);
+  const input = call.input;
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    for (const key of ['path', 'file_path', 'filePath', 'source', 'destination', 'dest', 'from', 'to', 'old_path', 'new_path', 'target']) {
+      add(input[key]);
+    }
+  }
+  return [...new Set(values)];
+}
+
+export function workspaceEditAllowed(call, job) {
+  if (!['edit', 'delete', 'move'].includes(call.kind)) return false;
+  if (!localPath(job.workspace)) return false;
+  const roots = [job.workspace];
+  const realWorkspace = realpathSync.native(job.workspace);
+  const reals = [realWorkspace];
+  if (!samePath(realWorkspace, job.workspace)) { roots.push(realWorkspace); reals.push(realWorkspace); }
+  if (scratchOwned(job)) {
+    const realScratch = realpathSync.native(job.scratch);
+    roots.push(job.scratch); reals.push(realScratch);
+    if (!samePath(realScratch, job.scratch)) { roots.push(realScratch); reals.push(realScratch); }
+  }
+  const targets = editTargets(call);
+  if (!targets.length) return false;
+  const allowDirectory = call.kind !== 'edit';
+  return targets.every(target => safeContained(target, roots, reals, { allowDirectory }));
+}
+
+function readTargets(call) {
+  const values = [];
+  const add = value => { if (typeof value === 'string' && value) values.push(value); };
+  if (call.filePath) add(call.filePath);
+  if (Array.isArray(call.filePaths)) for (const value of call.filePaths) add(value);
+  if (Array.isArray(call.locations)) for (const location of call.locations) add(location?.path);
+  const input = call.input;
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    for (const key of ['path', 'file_path', 'filePath', 'directory']) add(input[key]);
+    if (Array.isArray(input.paths)) for (const value of input.paths) add(value);
+  }
+  return [...new Set(values)];
+}
+
+export function externalReadFolder(call, job) {
+  if (!['read', 'search'].includes(call.kind)) return;
+  if (!localPath(job.workspace)) return;
+  const targets = readTargets(call);
+  if (!targets.length) return;
+  let folder;
+  for (const target of targets) {
+    if (!localPath(target)) return;
+    if (target.split(/[\\/]/).includes('..')) return;
+    try {
+      const actual = realpathSync.native(target);
+      if (!localPath(actual) || !samePath(actual, target)) return;
+      if (within(job.workspace, actual) || (scratchOwned(job) && within(job.scratch, actual))) return;
+      if (sensitiveOutside(actual, job.workspace)) return;
+      const info = statSync(actual);
+      if (!info.isFile() && !info.isDirectory()) return;
+      const parent = info.isDirectory() ? actual : path.dirname(actual);
+      if (!samePath(realpathSync.native(parent), parent)) return;
+      if (broadDirectory(parent) || sensitiveOutside(parent, job.workspace)) return;
+      if (within(parent, job.workspace) || samePath(parent, job.workspace)) return;
+      if (folder && !samePath(folder, parent)) return;
+      folder = parent;
+    } catch { return; }
+  }
+  return folder;
+}
 
 // Scratch files are scoped to the original directory identity, never to an extension alone.
 function scratchFile(job, file) {
@@ -16,7 +149,7 @@ export const scratchRead = Symbol('task-only read');
 export function readKey(call, job) {
   const name = call.filePath;
   if (!call.singleRead || !localPath(name)) return;
-  const sensitiveName = sensitive.test(name);
+  const sensitiveName = sensitiveTarget(name, [job.workspace, job.scratch]);
   try {
     const scratch = scratchFile(job, name);
     if (!scratch && sensitiveName) return;
@@ -29,7 +162,7 @@ export function readKey(call, job) {
           call.locations?.every(loc => scratchFile(job, loc.path)) !== false) return scratchRead;
       return;
     }
-    if (sensitive.test(file)) return;
+    if (sensitiveTarget(file, [job.workspace, job.scratch])) return;
     return file;
   } catch { /* A nonexistent file cannot receive a reusable grant. */ }
 }
@@ -48,7 +181,7 @@ function newTaskFile(call, job, scripts) {
         !localPath(block.path) || !samePath(block.path, file)))) return false;
   try {
     const parent = path.dirname(file);
-    const output = !sensitive.test(file) && within(job.workspace, file) &&
+    const output = !sensitiveTarget(file, [job.workspace]) && within(job.workspace, file) &&
       job.realTargets?.some(target => samePath(target, file)) && samePath(realpathSync.native(parent), parent);
     if (!output) {
       // The plugin data directory can itself be a Windows junction. Check

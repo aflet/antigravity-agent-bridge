@@ -21,6 +21,8 @@ const notices = new Map([
   ['最终执行报告过长，请查看任务日志。', 'The final report was too long. Check the task log.'],
   ['处理执行结果时发生异常，请查看任务日志。', 'Could not process the result. Check the task log.'],
   ['未收到明确的完成报告，请查看任务记录。', 'No clear completion report. Check the task record.'],
+  ['执行器正常退出但未输出最终回复，请查看任务记录。', 'The executor exited normally without a final reply. Check the task record.'],
+  ['读取目录指向已变更，请重新确认。', 'The read folder changed. Confirm again.'],
   ['未收到独立产物的文件路径，无法核对交付。', 'No output path was reported. Delivery could not be verified.'],
   ['交付清单中缺少有效的本机绝对路径。', 'The delivery list lacks a valid absolute local path.'],
   ['交付文件超出工作区，请按任务指定的工作区内路径保存。', 'The output is outside the workspace. Save it at the requested workspace location.'],
@@ -65,6 +67,9 @@ const notices = new Map([
   ['检查项编号无效。', 'Invalid check index.'],
   ['找不到指定的检查项。', 'The selected check was not found.'],
   ['只能保存实际通过的检查项。', 'Only a check that actually passed can be saved.'],
+  ['此操作不支持本次任务授权', 'This action cannot use a task-only grant.'],
+  ['此操作不支持保存项目授权', 'This action cannot be saved as a project rule.'],
+  ['此操作只支持单次确认', 'This action only supports a one-time confirmation.'],
   ['命令中的 cmd set 语句在 &&、& 或括号前有多余空格，变量值会包含尾部空格。请改用 managedChecks.env 设置环境变量，或在 cmd /c 中使用 set "VAR=VAL" &&。',
     'The cmd set statement has a space before &&, & or a parenthesis, which adds trailing spaces to the value. Use managedChecks.env or set "VAR=VAL" && inside cmd /c.'],
 ]);
@@ -90,6 +95,7 @@ export function notice(message) {
     .replace(/^项目验收命令退出码 (-?\d+)。$/, 'Project check exit code $1.')
     .replace(/^(OpenCode|DeepSeek Harness|Claude Code) 已退出，未收到可确认执行的事件。$/, '$1 exited without reporting execution events.')
     .replace(/^(OpenCode|DeepSeek Harness|Claude Code) 报告未完成。/, '$1 reported incomplete work. ')
+    .replace(/^\[WARNING\] 模型原始回复摘录 · /, '[WARNING] Model raw reply excerpt · ')
     .replace(/^未找到交付文件 /, 'Output not found · ')
     .replace(/^工作目录指向已变更，请重新选择。$/, 'The working folder now points elsewhere. Choose it again.')
     .replace(/^无法在工作目录启动 PowerShell，请检查目录和命令执行权限 · /, 'Cannot run PowerShell here. Check the folder and command permissions · ')

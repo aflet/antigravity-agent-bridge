@@ -1,8 +1,10 @@
 import { ownsScratch } from './jobs.mjs';
 import { findCli } from './cli.mjs';
+import { existsSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { bashReadOnlyProbe } from './bash-probe.mjs';
 import { powershellProbe } from './powershell-probe.mjs';
-import { localPath, samePath } from './working-paths.mjs';
+import { localPath, within } from './working-paths.mjs';
 
 // Only literal executable lookups. Never execute a binary to discover its
 // version and never infer safety from a tool's title or description.
@@ -58,21 +60,38 @@ function pythonScript(command, powerShell) {
   if (localPath(file) && /^[\p{L}\p{N} _.\\:/-]+\.py$/u.test(file)) return file;
 }
 
+// Any folder inside the workspace is acceptable for cwd/workdir and
+// locations. Reject traversal and links that resolve outside the workspace.
+export function inWorkspaceDir(dir, workspace) {
+  if (typeof dir !== 'string' || !dir || !localPath(workspace) || /[\p{Cc}\p{Cf}]/u.test(dir)) return false;
+  if (dir === '.') return true;
+  if (dir.split(/[\\/]/).includes('..')) return false;
+  if (!localPath(dir) && /^[a-z]:/i.test(dir)) return false;
+  const target = localPath(dir) ? dir : path.resolve(workspace, dir);
+  if (!localPath(target) || !within(workspace, target)) return false;
+  try {
+    if (existsSync(target)) {
+      if (!within(realpathSync.native(workspace), realpathSync.native(target))) return false;
+    }
+  } catch { return false; }
+  return true;
+}
+
 export async function commandPolicy(call, job, command) {
-  const here = dir => (dir === '.' && localPath(job.workspace)) ||
-    (localPath(dir) && localPath(job.workspace) && !dir.split(/[\\/]/).includes('..') && samePath(dir, job.workspace));
+  const here = dir => inWorkspaceDir(dir, job.workspace);
   if (call.kind !== 'execute' || !command ||
       call.locations?.some(loc => !here(loc.path))) return;
   const { input, tool, powerShell } = call;
   if (!input || typeof input !== 'object' || input.command !== command ||
       Object.keys(input).some(key => !['command', 'description', 'reason', 'timeout', 'cwd', 'workdir'].includes(key) &&
-        !(call.harnessTimeout && key === 'timeoutMs'))) return;
+        !(call.harnessTimeout && key === 'timeoutMs') &&
+        !(key === 'run_in_background' && input.run_in_background === false))) return;
   for (const dir of [input.cwd, input.workdir]) {
     if (dir !== undefined && !here(dir)) return;
   }
   if (!['powershell', 'pwsh', 'shell', 'bash'].includes(tool)) return;
   if (!call.harnessTimeout && repeatable.test(command)) return { kind: 'execute', value: command, engine: job.engine, tool };
-  if (job.permissionMode && job.permissionMode !== 'smart') return;
+  if (job.permissionMode && !['smart', 'workspace'].includes(job.permissionMode)) return;
   if (command.length > 4096) return;
   if (job.scratch) {
     const scriptPath = pythonScript(command, powerShell);
@@ -88,6 +107,10 @@ export async function commandPolicy(call, job, command) {
   if (/[\p{Cc}\p{Cf}]/u.test(command)) return;
   const lookup = /^(?:where(?:\.exe)?|command +-v|which) +([^ ]+)$/i.exec(command);
   if (lookup && toolName.test(lookup[1])) return { automatic: true };
+  if (tool === 'bash' && localPath(job.workspace) &&
+      bashReadOnlyProbe(command, job.workspace, job.scratch && ownsScratch(job) ? job.scratch : undefined)) {
+    return { automatic: true };
+  }
   if (tool === 'bash' && command.trim().replace(/;$/, '').split(';').every(part => bashTempQuery(part.trim()))) {
     return { automatic: true };
   }

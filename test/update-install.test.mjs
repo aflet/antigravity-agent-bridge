@@ -57,9 +57,10 @@ function zip({ patch = () => {}, list = files, info = manifest(version) } = {}) 
 }
 
 function fixture(t) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-install-'));
+  const tmp = fs.realpathSync(os.tmpdir());
+  const base = fs.mkdtempSync(path.join(tmp, 'bridge-install-'));
   t.after(() => {
-    assert.equal(path.dirname(base), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(base), tmp);
     assert.match(path.basename(base), /^bridge-install-[a-z0-9]+$/i);
     fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   });

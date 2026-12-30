@@ -15,6 +15,7 @@ export const uuidPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const sessionTokenTtl = 30 * 60 * 1000;
 
 export const permissionSchema = z.enum(['strict', 'smart', 'ask']);
+export const taskPermissionSchema = z.enum(['strict', 'smart', 'workspace', 'ask']);
 export const engineSchema = z.enum(engineIds);
 export const tokenCount = z.int().positive();
 const tokenFields = schema => Object.fromEntries(outputTokenKeys.map(key => [key, schema]));
