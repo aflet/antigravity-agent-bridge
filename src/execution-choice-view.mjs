@@ -85,6 +85,7 @@ export function showExecutionChoice(host, request, job, valid, finish) {
   function rememberDraft() {
     try {
       sessionStorage.setItem(storageKey, JSON.stringify({ expiresAt: choice.expiresAt, workspace: access?.workspace(), ...draft,
+        effort: preferredEffort,
         ...(declined.size && { initialWorkspace: initial.workspace, declined: [...declined] }) }));
     } catch { /* Some embedded views disable storage. */ }
   }
@@ -125,8 +126,7 @@ export function showExecutionChoice(host, request, job, valid, finish) {
     note.dataset.level = level;
   }
 
-  // A recommendation changes only this draft. Switching back to a capable
-  // model restores the user's original choice until they explicitly edit it.
+  // Keep a valid replacement for subsequent model refreshes in this run.
   function reconcileEffort() {
     const { engine, model } = draft;
     const available = effortOptions(engine, catalog, model);
@@ -134,8 +134,12 @@ export function showExecutionChoice(host, request, job, valid, finish) {
     if (draft.effort !== preferredEffort) {
       const suggested = draft.effort ? levelLabel(draft.effort) : t('模型默认', 'Model default');
       message(t('当前模型未列出 ', 'The current model does not list ') + preferredEffort +
-        t('，本次已预选 ', '. Suggested for this run: ') + suggested +
-        t('。原配置不变。', '. Saved settings are unchanged.'), 'warning');
+        t('，本次已自动选择 ', '. Automatically selected for this run: ') + suggested +
+        t('。', '.'), 'info');
+      if (draft.effort) {
+        preferredEffort = draft.effort;
+        rememberDraft();
+      }
     } else if (model && !catalog?.models?.includes(model)) {
       message(t('当前模型未在列表中，已保留原选择。', 'The selected model is not listed. Your choice was kept.'), 'warning');
     } else message();

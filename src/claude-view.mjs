@@ -1,6 +1,6 @@
 import { claudeEfforts, isClaudeModel } from './engines.mjs';
-import { effortOptions, recommendEffort } from './effort-options.mjs';
-import { effortAdvice, effortPlaceholder } from './effort-view.mjs';
+import { effortCorrection, effortOptions, recommendEffort } from './effort-options.mjs';
+import { effortAdvice } from './effort-view.mjs';
 import { t } from './i18n.mjs';
 
 const manual = ':custom';
@@ -15,7 +15,7 @@ export function sameClaude(a, b) {
   return a.claudeModel === b.claudeModel && a.claudeEffort === b.claudeEffort;
 }
 
-export function claudePicker(scope, request, onChange) {
+export function claudePicker(scope, request, onChange, onCatalog) {
   const byId = id => document.getElementById(scope + '-claude-' + id);
   const group = document.getElementById(scope + '-claude');
   const model = byId('model');
@@ -31,7 +31,7 @@ export function claudePicker(scope, request, onChange) {
   let selected = claudeSelection();
   let inherited = claudeSelection();
   let editing = false, disabled = true, pending, target, catalog, failed;
-  let switchedFrom;
+  let available;
   const value = () => ({ ...selected, ...(editing && { claudeModel: custom.value.trim() || null }) });
   const activeModel = () => {
     if (conversation && selected.claudeModel === '') return '';
@@ -89,23 +89,18 @@ export function claudePicker(scope, request, onChange) {
       line.textContent = !current && label(id) !== id ? label(id) + ' · ' + id : id;
       info.replaceChildren(name, line);
     }
-    const available = !pending && target?.claudeModel === activeModel()
+    available = !pending && target?.claudeModel === activeModel()
       ? effortOptions('claude', catalog, id) : undefined;
     const levels = new Set(available);
     const choice = selected.claudeEffort;
     const active = choice ?? inherited.claudeEffort;
-    const previous = active && active !== 'default' ? active : switchedFrom;
-    const next = recommendEffort(available, previous);
-    const needsChoice = recommendEffort(available, active) !== active;
-    const suggested = previous !== next ? next : '';
+    const effective = recommendEffort(available, active);
+    const adjusted = active !== effective;
     let message = '';
     if (pending) message = t('正在读取 Claude Code 模型和推理等级…', 'Loading Claude Code models and effort levels…');
     else if (failed) message = t('无法读取模型。请检查 Claude Code 和 ACP 适配器后刷新。', 'Check Claude Code and the ACP adapter, then refresh.');
-    else if (needsChoice) {
-      message = effortAdvice(level(active), level(next) || t('模型默认', 'Model default'), !choice);
-    } else if (available && previous !== next) {
-      message = t('当前模型未列出 ', 'This model does not list ') + level(previous) +
-        t('，建议选择 ', '. We recommend ') + (level(next) || t('模型默认', 'Model default')) + t('。', '.');
+    else if (adjusted) {
+      message = effortAdvice(level(active), level(effective) || t('模型默认', 'Model default'), !choice);
     } else if (available && !levels.size) {
       message = t('当前模型未提供可选的推理等级。', 'This model offers no effort levels.');
     }
@@ -114,21 +109,17 @@ export function claudePicker(scope, request, onChange) {
     const currentLevel = catalog?.currentEffort;
     const defaultLabel = levels.has(currentLevel) ? base + ' · ' + level(currentLevel) : base;
     const effortItems = [];
-    if (needsChoice) effortItems.push(effortPlaceholder('@choose'));
-    if (scoped && recommendEffort(available, inherited.claudeEffort) === inherited.claudeEffort) {
-      const follow = new Option(inheritPrefix() + (level(inherited.claudeEffort) || defaultLabel), '');
-      effortItems.push(follow);
+    if (scoped) {
+      const parent = recommendEffort(available, inherited.claudeEffort);
+      effortItems.push(new Option(inheritPrefix() + (level(parent) || defaultLabel), ''));
     }
     effortItems.push(new Option(defaultLabel, scoped ? 'default' : ''));
-    for (const id of levels) {
-      const hint = id === suggested ? t(' · 推荐', ' · Recommended') : '';
-      effortItems.push(new Option(level(id) + hint, id));
-    }
+    for (const id of levels) effortItems.push(new Option(level(id), id));
     effort.replaceChildren(...effortItems);
-    effort.value = needsChoice ? '@choose' : choice || '';
+    effort.value = adjusted ? effective || (scoped ? 'default' : '') : choice || '';
     note.textContent = message;
     note.hidden = !message;
-    note.dataset.level = pending ? '' : 'warning';
+    note.dataset.level = pending ? '' : adjusted ? 'info' : 'warning';
     controls();
   }
 
@@ -148,7 +139,7 @@ export function claudePicker(scope, request, onChange) {
         catalog = result;
       })
       .catch(() => { if (current === target) { failed = true; catalog = undefined; } })
-      .finally(() => { if (current === target) { pending = undefined; draw(); } });
+      .finally(() => { if (current === target) { pending = undefined; draw(); onCatalog?.(); } });
     draw();
     return pending;
   }
@@ -158,8 +149,7 @@ export function claudePicker(scope, request, onChange) {
       ? (id === inheritMarker || id === null || id === undefined)
       : (id === null || id === undefined || id === '');
     const nextModel = inherit ? null : id;
-    switchedFrom = selected.claudeEffort ?? inherited.claudeEffort;
-    selected = { claudeModel: nextModel, claudeEffort: inherit || !scoped ? null : 'default' };
+    selected = { claudeModel: nextModel, claudeEffort: inherit ? null : selected.claudeEffort };
     editing = false;
     draw();
     if (scoped && target) void load(target.panel, target.workspace);
@@ -191,8 +181,7 @@ export function claudePicker(scope, request, onChange) {
   });
   custom.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) custom.blur(); });
   effort.addEventListener('change', () => {
-    if (effort.disabled || effort.value === '@choose') return;
-    switchedFrom = undefined;
+    if (effort.disabled) return;
     selected = { ...selected, claudeEffort: effort.value || null };
     draw();
     return onChange(selected);
@@ -203,8 +192,10 @@ export function claudePicker(scope, request, onChange) {
 
   return {
     value, load, relocalize: draw,
+    correction: () => editing ? undefined : effortCorrection('claude', activeModel(),
+      selected.claudeEffort ?? inherited.claudeEffort, available),
+    effectiveEffort: () => recommendEffort(available, selected.claudeEffort ?? inherited.claudeEffort),
     render(state) {
-      if (selected.claudeModel !== state.claudeModel) switchedFrom = undefined;
       selected = claudeSelection(state);
       editing = false;
       draw();
@@ -221,7 +212,7 @@ export function claudePicker(scope, request, onChange) {
       controls();
     },
     reset() {
-      target = pending = catalog = failed = switchedFrom = undefined;
+      target = pending = catalog = failed = available = undefined;
       selected = inherited = claudeSelection();
       editing = false;
       draw();

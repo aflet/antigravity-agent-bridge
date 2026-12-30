@@ -133,7 +133,7 @@ export function conversationPresets({ request, context, fields, save, onGlobalSy
     try {
       catalog = await request('opencode_list_models', {
         panel, engine: preset.engine,
-        ...(workspace && { workspace }),
+        ...(scope === 'conversation' && workspace && { workspace }),
         ...(preset.engine === 'claude' && preset.claudeModel ? { claudeModel: preset.claudeModel } : {}),
       });
     } catch {
@@ -152,18 +152,20 @@ export function conversationPresets({ request, context, fields, save, onGlobalSy
       return;
     }
     if (scope === 'global') {
-      const state = await request('opencode_switch', { panel, ...presetToGlobalChanges(preset) });
+      const state = await request('opencode_switch', { panel, ...presetToGlobalChanges(availability.resolved ?? preset) });
       if (pending !== target) return;
       await onGlobalSynced(state);
       if (pending === target && context().revision === revision) {
-        showPresetNote('已应用到全局默认，下次委托生效。', 'Applied to global defaults. Applies to the next task.', 'ok');
+        showPresetNote('已应用到全局默认，下次委托生效。' + (availability.notice?.[0] || ''),
+          'Applied to global defaults. Applies to the next task. ' + (availability.notice?.[1] || ''), 'ok');
       }
       return;
     }
     const success = '已应用到本会话。执行前可带入已保存的会话配置。';
-    const state = await save(presetToConversationOverrides(preset), { success });
+    const state = await save(presetToConversationOverrides(availability.resolved ?? preset), { success });
     if (pending !== target || context().revision !== revision) return;
-    if (state) showPresetNote(success, 'Applied. Choose “Use saved chat settings” before a run.', 'ok');
+    if (state) showPresetNote(success + (availability.notice?.[0] || ''),
+      'Applied. Choose “Use saved chat settings” before a run. ' + (availability.notice?.[1] || ''), 'ok');
     else showPresetNote('应用预设失败，原有配置已保留。', 'Could not apply preset. Existing settings were kept.', 'error');
   }
 

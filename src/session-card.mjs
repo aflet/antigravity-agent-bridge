@@ -228,7 +228,8 @@ export function sessionConfigView({ request, onViewChange }) {
           availability.warningEn + ' Existing settings were kept.', 'warning');
         return;
       }
-      proposal = presetToConversationOverrides(preset);
+      proposal = presetToConversationOverrides(availability.resolved ?? preset);
+      status = availability.notice;
       checkedProposal = proposal;
       sourcePreset = preset;
     } catch {
@@ -287,8 +288,8 @@ export function sessionConfigView({ request, onViewChange }) {
           proposal = { ...proposal, [effortKey]: value };
           checkedProposal = proposal;
           status = [
-            '当前模型未列出 ' + effort + '，推荐 ' + (next || '模型默认') + '。尚未保存，请核对后确认。',
-            'The current model does not list ' + effort + '. We recommend ' + (next || 'model default') + '. Review before applying.',
+            '当前模型未列出 ' + effort + '，已自动选择 ' + (next || '模型默认') + '。尚未保存，请核对后确认。',
+            'The current model does not list ' + effort + '. Automatically selected ' + (next || 'the model default') + '. Review before applying.',
           ];
           return;
         }

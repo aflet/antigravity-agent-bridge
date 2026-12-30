@@ -1,10 +1,9 @@
 import { t, isEnglish } from './i18n.mjs';
 import { describeHarness as describeZh, harnessLevels as levels } from './engines.mjs';
 import { dshModelPicker } from './dsh-model-view.mjs';
-import { effortOptions, recommendEffort } from './effort-options.mjs';
-import { effortAdvice, effortPlaceholder } from './effort-view.mjs';
+import { effortCorrection, effortOptions, recommendEffort } from './effort-options.mjs';
+import { effortAdvice } from './effort-view.mjs';
 
-const chooseMarker = '@choose';
 const zh = { off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最大' };
 // Older Harness catalogs omit model capabilities. Keep their previous choices.
 const legacyLevels = ['off', 'low', 'high', 'max'];
@@ -30,16 +29,16 @@ export function sameDsh(a, b) {
   return a.dshModel === b.dshModel && a.dshEffort === b.dshEffort && a.dshTeam === b.dshTeam;
 }
 
-export function dshPicker(scope, onChange, request) {
+export function dshPicker(scope, onChange, request, onCatalog) {
   const byId = (id) => document.getElementById(scope + '-dsh-' + id);
   let nativeTeam = false;
-  const model = dshModelPicker(scope, request, changeModel, enabled => {
+  const model = dshModelPicker(scope, request, onChange, enabled => {
     nativeTeam = enabled;
     if (team == null && defaults?.dshTeam == null) {
       toggle.checked = enabled;
       if (scoped) onChange();
     }
-  }, renderEffort);
+  }, renderEffort, onCatalog);
   const container = byId('note');
   const effort = byId('effort');
   const toggle = byId('team');
@@ -47,73 +46,49 @@ export function dshPicker(scope, onChange, request) {
   const conversationScope = scope === 'conversation' || scope === 'session';
   const inheritLabel = () => conversationScope ? t('继承上级', 'Inherit') : t('继承全局', 'Inherit');
   const resetTeam = scoped ? byId('team-default') : null;
-  let team, defaults, offered, lastRender, switchedFrom;
+  let team, defaults, offered, lastRender, shown;
   let selected = null;
   let locked = true;
   let loading = false;
 
   function effortControls() {
-    const noProjectChoice = scope === 'project' && recommendEffort(offered, defaults?.dshEffort) !== defaults?.dshEffort;
-    effort.disabled = locked || loading || (offered?.length === 0 && (noProjectChoice || (!selected && !defaults?.dshEffort)));
+    effort.disabled = locked || loading || (offered?.length === 0 && !selected && !defaults?.dshEffort);
   }
 
-  // The saved value lives in selected. A placeholder must never become a
-  // saved override, or make the recommendation look like the active level.
+  let correction;
   function renderEffort(catalog, id, pending) {
     offered = effortOptions('dsh', catalog, id);
     loading = pending;
     effortControls();
     const inherited = defaults?.dshEffort;
     const active = selected ?? inherited;
-    const adjusted = switchedFrom && recommendEffort(offered, switchedFrom) === active && switchedFrom !== active;
-    const previous = adjusted ? switchedFrom : active;
-    const recommended = recommendEffort(offered, previous);
-    const invalid = previous !== recommended;
-    const needsChoice = invalid && !adjusted;
-    const key = [isEnglish(), offered?.join('/') ?? '?', Boolean(defaults), inherited, selected, previous].join('|');
+    const effective = recommendEffort(offered, active);
+    correction = pending ? undefined : effortCorrection('dsh', id, active, offered);
+    const fallback = effective !== active;
+    const key = [isEnglish(), offered?.join('/') ?? '?', Boolean(defaults), inherited, selected].join('|');
     if (key !== lastRender) {
       lastRender = key;
       const follow = new Option(followHarness(), conversationScope ? inheritMarker : '');
-      if (defaults) follow.textContent = inheritLabel() + ' · ' + effortLabel(inherited);
-      const options = [];
-      if (needsChoice) options.push(effortPlaceholder(chooseMarker));
-      if (recommendEffort(offered, inherited) === inherited) options.push(follow);
-      if (conversationScope) options.push(new Option(t('跟随 Harness 默认', 'Harness default'), 'default'));
+      if (defaults) follow.textContent = inheritLabel() + ' · ' + effortLabel(recommendEffort(offered, inherited));
+      const options = [follow];
+      if (conversationScope || (scope === 'project' && fallback && !effective)) {
+        options.push(new Option(t('跟随 Harness 默认', 'Harness default'), 'default'));
+      }
       const choices = new Set(offered ?? legacyLevels);
       if (!offered && selected && selected !== 'default') choices.add(selected);
-      for (const level of choices) {
-        const hint = needsChoice && recommended === level ? t(' · 推荐', ' · Recommended') : '';
-        options.push(new Option(effortLabel(level) + hint, level));
-      }
+      for (const level of choices) options.push(new Option(effortLabel(level), level));
       effort.replaceChildren(...options);
     }
-    effort.value = needsChoice ? chooseMarker : selected ?? (conversationScope ? inheritMarker : '');
-    if (adjusted) return t('当前 Harness 模型配置未列出 ', 'This Harness model profile does not list ') + effortLabel(previous) +
-      t('，已选择推荐等级 ', '. Selected the recommended level ') + effortLabel(recommended) + t('。', '.');
-    if (needsChoice && scope === 'project' && !offered.length && recommendEffort(offered, inherited) !== inherited) {
-      return t('当前模型只提供默认推理等级。请将全局推理等级改为跟随 Harness，或更换项目模型。',
-        'This model only offers its default level. Choose Harness default globally or select another project model.');
-    }
-    if (needsChoice) return effortAdvice(effortLabel(active), effortLabel(recommended), !selected);
+    const base = selected ?? (conversationScope ? inheritMarker : '');
+    shown = fallback ? effective || (scoped ? 'default' : '') : base;
+    effort.value = shown;
+    if (fallback) return effortAdvice(effortLabel(active), effortLabel(effective), !selected);
     if (offered?.length === 0) return t('当前模型未提供可选的推理等级。', 'This model offers no effort levels.');
     return '';
   }
 
-  function changeModel(changes) {
-    const previous = selected ?? defaults?.dshEffort;
-    const next = recommendEffort(offered, previous);
-    switchedFrom = undefined;
-    if (next !== previous) {
-      switchedFrom = previous;
-      selected = next || (conversationScope ? 'default' : null);
-      changes.dshEffort = selected;
-    }
-    model.update();
-    return onChange(changes);
-  }
-
   function relocalize() {
-    if (lastRender && effort.value !== chooseMarker) selected = effort.value === inheritMarker ? null : (effort.value || null);
+    if (lastRender && effort.value !== shown) selected = effort.value === inheritMarker ? null : (effort.value || null);
     model.relocalize();
     if (defaults) inherit(defaults);
     else if (team !== undefined) selectTeam(team);
@@ -127,11 +102,9 @@ export function dshPicker(scope, onChange, request) {
   }
 
   effort.addEventListener('change', () => {
-    if (effort.disabled || effort.value === chooseMarker) return;
+    if (effort.disabled || (!conversationScope && effort.value === 'default')) return;
     const value = effort.value === inheritMarker ? null : (effort.value || null);
-    const active = value ?? defaults?.dshEffort;
-    if (recommendEffort(offered, active) !== active) return model.update();
-    switchedFrom = undefined;
+    if (value && recommendEffort(offered, value) !== value) return model.update();
     selected = value;
     model.update();
     return onChange({ dshEffort: value });
@@ -148,7 +121,6 @@ export function dshPicker(scope, onChange, request) {
   });
 
   function render({ dshModel, dshEffort, dshTeam }) {
-    if (model.value() !== (dshModel ?? null) || selected !== (dshEffort ?? null)) switchedFrom = undefined;
     selected = dshEffort ?? null;
     model.render(dshModel);
     selectTeam(dshTeam);
@@ -174,16 +146,16 @@ export function dshPicker(scope, onChange, request) {
     const selectedModel = conversationScope
       ? (ownModel === null ? global.dshModel : ownModel)
       : (ownModel || global.dshModel);
-    return (selectedModel ? selectedModel + ' · ' : '') + t('推理 ', 'Reasoning ') + effortLabel(selected ?? global.dshEffort) +
+    return (selectedModel ? selectedModel + ' · ' : '') + t('推理 ', 'Reasoning ') + effortLabel(recommendEffort(offered, selected ?? global.dshEffort)) +
       t(' · 团队 ', ' · Team ') + teamLabel(team ?? global.dshTeam ?? nativeTeam);
   }
 
   const value = () => ({ dshModel: model.value(), dshEffort: selected, dshTeam: team });
   function reset() {
     nativeTeam = false;
-    defaults = lastRender = switchedFrom = undefined;
+    defaults = lastRender = shown = undefined;
     selected = null;
     model.reset();
   }
-  return { display, render, value, inherit, describe, relocalize, load: model.load, reset };
+  return { display, render, value, inherit, describe, relocalize, load: model.load, reset, correction: () => correction };
 }

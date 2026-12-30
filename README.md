@@ -97,7 +97,9 @@ Restart Antigravity or reload the VS Code window. Open **插件 → Agent Bridge
 
 **Max output tokens** defaults to `128000` per request for each engine. Set it in [global settings](docs/agent-bridge-4.5.0.png), or override it for a project or conversation. Leave the override blank to inherit from the parent scope. Model and provider limits still apply. The context window and reasoning effort are unchanged.
 
-Select **Claude Code** to load models and reasoning effort levels from your local ACP adapter. Choose a listed model or enter an alias or full ID under **Custom model ID**. Global, project and conversation settings can inherit or override the model and effort. Changing models resets effort to the model default. Refresh the list after changing providers. Catalog reads use a temporary ACP session without submitting a prompt. Manage sign-in and provider credentials in Claude Code.
+For all three engines, loading or refreshing the model list in settings automatically saves the highest supported reasoning level if the saved or inherited level is unavailable. The change applies only to the current scope. For example, if Max becomes unavailable and XHigh is saved, XHigh stays selected when Max returns. Supported choices and engine defaults stay unchanged. Missing capability data does not trigger a write. Models with no levels or only unranked custom modes use the model default.
+
+Select **Claude Code** to load models and reasoning effort levels from your local ACP adapter. Choose a listed model or enter an alias or full ID under **Custom model ID**. Global, project and conversation settings can inherit or override the model and effort. Refresh the list after changing providers. Catalog reads use a temporary ACP session without submitting a prompt. Manage sign-in and provider credentials in Claude Code.
 
 Each task opens a fresh ACP session, sends one prompt and accepts a final report only after `end_turn`. Stops use `session/cancel`. Missing ACP support or a failed task requires your attention. Agent Bridge never retries via a legacy CLI command or silently changes engines. CLI metadata queries still populate the model picker and diagnostics.
 

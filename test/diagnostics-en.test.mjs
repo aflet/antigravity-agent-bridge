@@ -78,6 +78,8 @@ test('OpenCode catalog messages keep the exact display name, selection and varia
   const level = localize(failure('models', display + ' 未列出已选执行等级 max。'));
   assert.ok(level.message.startsWith(display));
   assert.match(level.message, /effort level max/);
+  const fallback = localize({ id: 'models', status: 'ok', fallback: { display, variant: 'max', next: 'high' } });
+  assert.match(fallback.message, /level max.*default to high/);
   assert.match(localize({ id: 'models', message: '已列出 1 个模型。跟随 OpenCode 默认设置。未验证模型连接。' }).message, /1 model listed.*default/);
 });
 

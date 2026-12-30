@@ -13,9 +13,24 @@ export function effortOptions(engine, catalog, model) {
   return [...new Set(levels.filter(level => typeof level === 'string' && level))];
 }
 
-// Provider-specific OpenCode variants need not be ordered reasoning levels.
-// Do not silently select an arbitrary named variant when there is no match.
+// Catalog order is provider-specific. Match known levels by rank and keep
+// the provider's exact spelling on the wire. Custom modes have no implied rank.
+const rank = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'thinking', 'off', 'none'];
+
 export function recommendEffort(levels, requested) {
   if (!requested || requested === 'default' || !levels || levels.includes(requested)) return requested;
-  return ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'thinking'].find(id => levels.includes(id)) ?? '';
+  for (const id of rank) {
+    const match = levels.find(value => typeof value === 'string' && value.toLowerCase() === id);
+    if (match) return match;
+  }
+  return '';
+}
+
+export function effortCorrection(engine, model, previous, levels) {
+  const next = recommendEffort(levels, previous);
+  if (next && next !== previous) return { engine, model: model || '', previous, next };
+}
+
+export function effortPatch({ engine, model, next }) {
+  return engine === 'opencode' ? { model: model + '#' + next } : { [engine + 'Effort']: next };
 }

@@ -211,7 +211,7 @@ test('区分供应商未列出模型、模型和等级失效、列表超时及�
   for (const [output, status, message, link] of [
     ['', 'warning', /未列出模型/, helpLinks.providers],
     ['fake/b', 'warning', /fake\/a 未在列表/, helpLinks.models],
-    ['fake/a\nfake/a#high', 'warning', /执行等级 max/, helpLinks.models],
+    ['fake/a', 'warning', /执行等级 max/, helpLinks.models],
     [failure('ETIMEDOUT'), 'error', /超时/, helpLinks.providers],
     [failure('ERR_CHILD_PROCESS_STDIO_MAXBUFFER'), 'error', /过大/, helpLinks.providers],
     [failure(1), 'error', /无法读取/, helpLinks.providers],
@@ -223,4 +223,10 @@ test('区分供应商未列出模型、模型和等级失效、列表超时及�
     assert.equal(item.navigate, 'models');
     assert.deepEqual(item.link, link);
   }
+  responses.models = 'fake/a\nfake/a#high\nfake/a#low';
+  const fallback = (await check()).models;
+  assert.equal(fallback.status, 'ok');
+  assert.match(fallback.message, /执行等级 max.*自动选择 high/);
+  assert.equal(fallback.fallback.next, 'high');
+  assert.equal(fallback.navigate, undefined);
 });

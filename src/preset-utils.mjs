@@ -10,16 +10,6 @@ function unavailableModel(model) {
   };
 }
 
-function unavailableEffort(model, effort, recommended) {
-  return {
-    available: false,
-    missingModel: model,
-    missingEffort: effort,
-    warning: '预设引用的模型 ' + model + ' 未列出推理等级 ' + effort + '。建议选择 ' + (recommended || '模型默认') + '。',
-    warningEn: 'The preset model ' + model + ' does not list the effort level ' + effort + '. Try ' + (recommended || 'the model default') + '.',
-  };
-}
-
 // Expand a named preset into conversation overrides. Fields that follow the
 // engine default are kept explicit so a saved preset is not overridden by
 // project or global settings.
@@ -78,7 +68,15 @@ export function checkPresetAvailability(preset = {}, catalog) {
   const available = effortOptions(engine, catalog, model);
   const recommended = recommendEffort(available, effort);
   if (recommended !== effort) {
-    return unavailableEffort(selection || catalog.defaultModel || catalog.currentModel || engine, effort, recommended);
+    // Resolve a copy for the target scope. The original preset remains reusable.
+    const resolved = { ...preset };
+    if (engine === 'opencode') resolved.model = model + (recommended ? '#' + recommended : '');
+    else resolved[engine + 'Effort'] = recommended || 'default';
+    return {
+      available: true, resolved,
+      notice: ['预设中的 ' + effort + ' 暂不可用，已自动选择 ' + (recommended || '模型默认') + '。',
+        'The preset level ' + effort + ' is unavailable. Automatically selected ' + (recommended || 'the model default') + '.'],
+    };
   }
   return { available: true };
 }

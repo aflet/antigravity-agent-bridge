@@ -79,6 +79,26 @@ test('执行等级按工作目录和模型别名读取，旧版 CLI 仍可选模
   assert.equal(s.jobs().length, 0);
 });
 
+test('OpenCode 仅自动保存最高可用等级，过期请求不能覆盖手动设置', windows, async t => {
+  const s = scenario(t);
+  const a = await s.start();
+  const change = { engine: 'opencode', model: 'fake/a', previous: 'max', next: 'high' };
+  await a.settings({ model: 'fake/a#max', outputDirectory: 'archive' });
+  const save = extra => panelCall(a, 'sync_effort', { ...change, ...extra });
+  assert.equal((await save({ next: 'low' })).saved, false);
+  assert.equal((await save({ model: 'fake/b' })).saved, false);
+  assert.equal((await save()).saved, true);
+  assert.equal((await save()).saved, false);
+  assert.equal((await panelCall(a, 'switch')).model, 'fake/a#high');
+  await a.settings({ model: 'fake/a#low' });
+  assert.equal((await save()).saved, false);
+  assert.equal((await save({ previous: 'low' })).saved, false);
+  const state = await panelCall(a, 'switch');
+  assert.equal(state.outputDirectory, 'archive');
+  assert.equal(state.model, 'fake/a#low');
+  assert.deepEqual(s.jobs(), []);
+});
+
 test('首次自检漏掉供应商时在同一目录复查，已加载则只读一次，不启动任务', windows, async t => {
   const s = scenario(t);
   const a = await s.start();
@@ -111,9 +131,9 @@ test('自检和模型列表共用 OpenCode 已初始化的目录，只认可当�
   const catalog = await panelCall(a, 'list_models', { workspace, refresh: true });
   assert.deepEqual(catalog.variants['studio/auto/fast'], ['max']);
   const unsupported = await check('other/auto/fast#max');
-  assert.equal(unsupported.status, 'warning');
+  assert.equal(unsupported.status, 'ok');
   assert.equal(unsupported.rechecked, true);
-  assert.match(unsupported.message, /未列出已选执行等级 max/);
+  assert.match(unsupported.message, /未列出已选执行等级 max.*自动选择 low/);
   assert.equal(s.jobs().length, 0);
 });
 

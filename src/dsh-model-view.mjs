@@ -2,7 +2,7 @@ import { t } from './i18n.mjs';
 
 // A project can override a global model, while a global null follows Harness.
 // Keep both kinds of default as an empty selection, never a snapshot of the ID.
-export function dshModelPicker(scope, request, onChange, onDefaultTeam, renderEffort) {
+export function dshModelPicker(scope, request, onChange, onDefaultTeam, renderEffort, onCatalog) {
   const byId = (id) => document.getElementById(scope + '-dsh-' + id);
   const model = byId('model');
   const info = byId('model-info');
@@ -29,7 +29,7 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam, renderEf
     const raw = model.value;
     const inheritSelected = conversationScope ? raw === inheritMarker : raw === '';
     const explicit = inheritSelected ? inherited : (raw || '');
-    const effortHint = renderEffort?.(catalog, explicit, Boolean(pending));
+    const effortHint = renderEffort?.(failed ? undefined : catalog, explicit, Boolean(pending));
     let message = '';
     if (pending) message = t('正在读取 Harness 模型…', 'Loading Harness models…');
     else if (failed) message = t('无法读取 Harness 模型，请检查配置后刷新。', 'Could not load Harness models. Check your configuration and refresh.');
@@ -40,7 +40,7 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam, renderEf
     } else if (effortHint) message = effortHint;
     feedback.textContent = message;
     feedback.hidden = !message;
-    feedback.dataset.level = failed ? 'error' : message && !pending ? 'warning' : '';
+    feedback.dataset.level = failed ? 'error' : message && !pending ? (message === effortHint ? 'info' : 'warning') : '';
     controls();
   }
 
@@ -137,6 +137,7 @@ export function dshModelPicker(scope, request, onChange, onDefaultTeam, renderEf
         if (current !== target) return;
         pending = undefined;
         render(selectionOf(), true);
+        onCatalog?.();
       });
     update();
     return pending;

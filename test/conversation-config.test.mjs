@@ -1207,9 +1207,10 @@ test('presets.json 命名预设仓库支持 CRUD、上限、重名、损坏回�
   assert.match(missing.warning, /fake\/gone/);
   const missingEffort = checkPresetAvailability({ engine: 'claude', claudeModel: 'opus', claudeEffort: 'xhigh' },
     { models: ['sonnet', 'opus'], efforts: ['low', 'high'] });
-  assert.equal(missingEffort.available, false);
-  assert.equal(missingEffort.missingModel, 'opus');
-  assert.match(missingEffort.warning, /xhigh/);
+  assert.equal(missingEffort.available, true);
+  assert.equal(missingEffort.resolved.claudeModel, 'opus');
+  assert.equal(missingEffort.resolved.claudeEffort, 'high');
+  assert.match(missingEffort.notice[0], /xhigh.*自动选择 high/);
   assert.equal(checkPresetAvailability(created, { models: ['opus'], efforts: ['low', 'high'] }).available, true);
   assert.equal(checkPresetAvailability({ engine: 'dsh', dshModel: 'magpie/auto/a' }, { models: ['magpie/auto/a'] }).available, true);
   assert.equal(checkPresetAvailability({ engine: 'dsh', dshModel: 'magpie/auto/gone' }, { models: ['magpie/auto/a'] }).available, false);

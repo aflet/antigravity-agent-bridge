@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { listClaudeModels } from './acp.mjs';
 import { listModels, modelCatalog, modelChoices } from './diagnostics.mjs';
 import { listDshModels } from './dsh.mjs';
+import { effortCorrection, effortOptions, effortPatch } from './effort-options.mjs';
+import { executionSelection } from './execution-choice.mjs';
 import { claudeEfforts, engineName } from './engines.mjs';
 import { createRecentConversationJobs, historyPage } from './maintenance.mjs';
 import { presetToConversationOverrides } from './presets.mjs';
@@ -77,6 +79,42 @@ export function registerSettingsTools(server, {
       if (engine === 'dsh') throw new Error('无法读取模型列表。请确认本机 DeepSeek Harness CLI 和 ACP 配置可用，再重新加载列表。');
       throw new Error('无法读取模型列表。请确认本机 OpenCode CLI 和供应商配置可用，再重新加载列表。');
     }
+  }));
+
+  // Keep list_models read-only. Only a settings editor can commit a fallback.
+  registerAppTool(server, 'opencode_sync_effort', {
+    description: 'Save the highest supported effort if the current saved selection has become unavailable.',
+    inputSchema: {
+      panel: ticketSchema, workspace: z.string().trim().min(1).optional(),
+      conversationId: z.uuid().transform(id => id.toLowerCase()).optional(),
+      engine: engineSchema, model: z.string(), previous: z.string().min(1), next: z.string().min(1),
+    },
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    _meta: appOnly,
+  }, handle(async ({ panel, workspace, conversationId, engine, model, previous, next }) => {
+    requirePanel(panel);
+    const directory = workspace && localDirectory(workspace);
+    const result = saved => respond('推理等级', { structuredContent: { saved } });
+    const read = () => conversationId ? conversations.get(conversationId, { workspace: directory })
+      : directory ? projects.get(directory) : { effective: globalSettings() };
+    function matches(state) {
+      if (conversationId && state.workspace && (!directory || !sameWorkspace(directory, state.workspace))) return false;
+      const current = executionSelection(state.effective);
+      return current.engine === engine && current.model === model && current.effort === previous;
+    }
+    if (!matches(read())) return result(false);
+    const catalog = await catalogs[engine](directory, false, engine === 'claude' ? model || undefined : undefined);
+    const correction = effortCorrection(engine, model, previous, effortOptions(engine, catalog, model));
+    if (correction?.next !== next) return result(false);
+    // A manual change or a scope switch can race the async catalog query.
+    requirePanel(panel);
+    const state = read();
+    if (!matches(state)) return result(false);
+    const patch = switchSchema.parse(effortPatch(correction));
+    if (conversationId) conversations.save(conversationId, patch, { workspace: directory });
+    else if (directory) projects.save(directory, { ...state.overrides, ...patch });
+    else saveSettings(patch);
+    return result(true);
   }));
 
   registerAppTool(server, 'opencode_project', {

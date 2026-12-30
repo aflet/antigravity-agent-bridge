@@ -2,6 +2,7 @@ import { live, setText } from './activity-view.mjs';
 import { claudePicker, claudeSelection, sameClaude } from './claude-view.mjs';
 import { dshPicker, dshSelection } from './dsh-view.mjs';
 import { renderEngineTip } from './engine-tip.mjs';
+import { effortSync } from './effort-view.mjs';
 import { defaultOutputTokens, engineIds, outputTokenKey } from './engines.mjs';
 import { t, locale } from './i18n.mjs';
 import { modelPicker } from './model-view.mjs';
@@ -33,9 +34,9 @@ export function createSettingsView({ request, chat, openLink, version, status, a
   let confirmedPermission = 'smart';
   const engineChoice = document.getElementById('execution-engine');
   const engineOptions = engineIds.map(id => [id, document.getElementById('engine-' + id)]);
-  const claude = claudePicker('execution', request, refreshPanel);
+  const claude = claudePicker('execution', request, refreshPanel, () => syncLevel());
   const engineFeedback = document.getElementById('engine-feedback');
-  const harness = dshPicker('execution', refreshPanel, request);
+  const harness = dshPicker('execution', refreshPanel, request, () => syncLevel());
   const modelChoice = modelPicker({
     onChange: (model) => refreshPanel({ model }),
   });
@@ -65,6 +66,22 @@ export function createSettingsView({ request, chat, openLink, version, status, a
   let panelReady = false;
   let saving = false;
   let loadingModels = false;
+  let confirmedState;
+  const syncLevel = effortSync(request, () => {
+    if (!panelReady || readingPanel || !panel || (confirmedEngine === 'opencode' && loadingModels)) return;
+    const picker = { claude, dsh: harness, opencode: modelChoice }[confirmedEngine];
+    const correction = picker.correction();
+    if (correction) return { panel, ...correction };
+  }, patch => {
+    confirmedState = { ...confirmedState, ...patch };
+    if (patch.model) modelChoice.render(confirmedModel = patch.model);
+    if (patch.dshEffort) harness.render(confirmedDsh = dshSelection(confirmedState));
+    if (patch.claudeEffort) claude.render(confirmedClaude = claudeSelection(confirmedState));
+    panelTools.syncGlobal(confirmedEngine, confirmedModel, confirmedDsh, confirmedState);
+    panelTools.syncConversation();
+    const level = patch.dshEffort || patch.claudeEffort || patch.model.split('#')[1];
+    showSettingsFeedback(engineFeedback, t('已自动保存推理等级 ', 'Automatically saved effort ') + level);
+  }, message => showSettingsFeedback(engineFeedback, message, 'error'));
 
   // Mirror the selection on the group so a failed save restores the radios.
   function displayEngine(value) {
@@ -106,11 +123,13 @@ export function createSettingsView({ request, chat, openLink, version, status, a
       showSettingsFeedback(modelFeedback, catalog.models.length ? '' : t('OpenCode 暂未列出可用模型。', 'OpenCode has no available models.'));
     } catch (error) {
       if (current !== catalogGeneration) return;
+      modelChoice.unavailable();
       showSettingsFeedback(modelFeedback, t('读取模型列表失败。', 'Could not load models. ') + (error.message || String(error)), 'error');
     } finally {
       if (current === catalogGeneration) {
         loadingModels = false;
         updatePanelControls();
+        void syncLevel();
       }
     }
   }
@@ -148,6 +167,7 @@ export function createSettingsView({ request, chat, openLink, version, status, a
         throw new Error(t('请重载窗口后重试保存。', 'Reload the window and save again.'));
       }
       applyLanguage(state.language);
+      confirmedState = state;
       panelFailures = 0;
       if (live.has(state.last?.status) || (state.last?.status === 'unknown' && !state.last.acceptance)) wait = 2500;
       confirmedEnabled = toggle.checked = state.enabled;
@@ -225,6 +245,7 @@ export function createSettingsView({ request, chat, openLink, version, status, a
         saving = false;
         readingPanel = false;
         updatePanelControls();
+        if (!panelFailures) void syncLevel();
         if (settingsVisible) poll.schedule(() => refreshPanel(), wait);
       }
     }

@@ -1,6 +1,6 @@
 import { t, isEnglish } from './i18n.mjs';
-import { effortOptions, recommendEffort } from './effort-options.mjs';
-import { effortAdvice, effortPlaceholder } from './effort-view.mjs';
+import { effortCorrection, effortOptions, recommendEffort } from './effort-options.mjs';
+import { effortAdvice } from './effort-view.mjs';
 
 export const inheritedModel = '@inherit';
 
@@ -30,7 +30,17 @@ export function modelPicker({ project = false, scope: requestedScope, onChange }
   const level = field('variant');
   let catalog = { models: [] };
   let hasLevels = false;
-  let switchedFrom;
+  let preference = '';
+  let shown = '';
+  let parent = '';
+  let correction;
+
+  function effectiveSelection(selection) {
+    if (!selection) return selection;
+    const [id, saved] = selection.split('#');
+    const effective = recommendEffort(effortOptions('opencode', catalog, id), saved);
+    return effective ? id + '#' + effective : id;
+  }
 
   function describe(selection, names = catalog.names) {
     if (!selection) return t('跟随 OpenCode 默认', 'OpenCode default');
@@ -56,33 +66,34 @@ export function modelPicker({ project = false, scope: requestedScope, onChange }
   }
 
   function showLevels(saved = '') {
-    const available = model.value && model.value !== inheritedModel
-      ? effortOptions('opencode', catalog, model.value) ?? [] : [];
-    const previous = saved || switchedFrom;
-    const next = recommendEffort(available, previous);
-    const suggested = previous !== next ? next : '';
-    hasLevels = available.length > 0 || Boolean(saved);
+    const inheriting = model.value === inheritedModel;
+    const [id, inherited = ''] = inheriting ? parent.split('#') : [model.value];
+    const levels = id ? effortOptions('opencode', catalog, id) : undefined;
+    const active = inheriting ? inherited : saved;
+    const effective = recommendEffort(levels, active);
+    correction = effortCorrection('opencode', id, active, levels);
+    const fallback = effective !== active;
+    preference = saved;
+    hasLevels = !inheriting && (Boolean(levels?.length) || Boolean(saved));
     let label = t('模型默认', 'Model default');
-    if (model.value === inheritedModel) label = inheritEffortLabel();
+    if (inheriting) label = inheritEffortLabel() + (effective ? ' · ' + levelLabel(effective) : '');
     else if (!model.value) label = t('请先选择执行模型', 'Select a model first');
     else if (!hasLevels) label = t('模型默认（未提供其他等级）', 'Model default (no other levels)');
-    if (suggested && !saved) label += t(' · 推荐 ', ' · Recommended ') + levelLabel(suggested);
-    const options = available.map(id => new Option(levelLabel(id) +
-      (id === suggested ? t(' · 推荐', ' · Recommended') : ''), id));
+    const choices = inheriting ? [] : levels ?? (saved ? [saved] : []);
+    const options = choices.map(id => new Option(levelLabel(id), id));
     const note = field('variant-note');
-    const needsChoice = Boolean(saved && !available.includes(saved));
-    if (needsChoice) options.push(effortPlaceholder(saved));
-    note.textContent = needsChoice ? effortAdvice(levelLabel(saved), suggested ? levelLabel(suggested) : label) : '';
-    note.hidden = !needsChoice;
+    note.textContent = fallback ? effortAdvice(levelLabel(active),
+      effective ? levelLabel(effective) : t('模型默认', 'Model default'), inheriting) : '';
+    note.hidden = !fallback;
     level.replaceChildren(new Option(label, ''), ...options);
-    level.value = saved;
+    shown = inheriting ? '' : effective;
+    level.value = shown;
     setDisabled(model.disabled);
   }
 
   function render(selection, choices = catalog) {
     catalog = choices;
     const [base, variant] = selection.split('#');
-    if (model.value !== base) switchedFrom = undefined;
     const ids = new Set(catalog.models);
     if (base && base !== inheritedModel) ids.add(base);
     const options = [new Option(describe(''), '')];
@@ -94,19 +105,31 @@ export function modelPicker({ project = false, scope: requestedScope, onChange }
   }
 
   function value() {
-    return level.value ? model.value + '#' + level.value : model.value;
+    // Retain the original until a successful write is acknowledged.
+    const saved = level.value === shown ? preference : level.value;
+    return saved ? model.value + '#' + saved : model.value;
   }
 
   model.addEventListener('change', () => {
-    switchedFrom = level.value;
+    const offered = effortOptions('opencode', catalog, model.value);
     showSelection();
-    showLevels();
+    showLevels(offered?.length ? recommendEffort(offered, preference) : '');
     return onChange?.(value());
   });
   level.addEventListener('change', () => {
-    switchedFrom = undefined;
     showLevels(level.value);
     return onChange?.(value());
   });
-  return { render, value, setDisabled, describe, relocalize: () => render(value() || '') };
+  function inherit(selection) {
+    parent = selection || '';
+    if (model.value === inheritedModel) showLevels();
+  }
+
+  function unavailable() {
+    // Keep model names after a failed refresh, but don't save a stale fallback.
+    render(value(), { ...catalog, variants: undefined });
+  }
+
+  return { render, value, inherit, effectiveSelection, setDisabled, describe, unavailable, correction: () => correction,
+    relocalize: () => render(value() || '') };
 }

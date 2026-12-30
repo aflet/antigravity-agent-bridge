@@ -1047,6 +1047,13 @@ test('Claude Code 按模型读取等级，支持全局、项目覆盖、继承�
         efforts: args.claudeModel === 'sonnet' ? ['low', 'high'] : ['high', 'max'], currentEffort: 'high' };
     }
     if (name === 'opencode_switch') return Object.assign(global, args);
+    if (name === 'opencode_sync_effort') {
+      assert.equal(args.engine, 'claude');
+      assert.equal(args.model, 'sonnet');
+      assert.equal(args.previous, 'max');
+      global.claudeEffort = args.next;
+      return { saved: true };
+    }
     if (name !== 'opencode_project') return panelData(name);
     if (args.action === 'list') return { projects: [] };
     if (args.action === 'save') overrides = args.overrides;
@@ -1066,7 +1073,8 @@ test('Claude Code 按模型读取等级，支持全局、项目覆盖、继承�
   await field.listeners.change();
   await flush();
   assert.equal(global.claudeModel, 'sonnet');
-  assert.equal(global.claudeEffort, null);
+  assert.equal(global.claudeEffort, 'high');
+  assert.equal(effort.value, 'high');
   assert.ok(!effort.items.some(o => o.value === 'max'));
   effort.value = 'high';
   await effort.listeners.change();
@@ -2464,12 +2472,12 @@ test('全局模型名称与供应商和多段 ID 同时展示，同名可区分�
   model.value = second;
   await model.listeners.change();
   assert.equal(ui.element('execution-provider').textContent, 'other');
-  assert.equal(ui.element('execution-variant').value, '');
+  assert.equal(ui.element('execution-variant').value, 'low');
   model.value = 'local/unknown';
   await model.listeners.change();
   assert.equal(ui.element('execution-selection').hidden, true);
   assert.equal(model.title, '');
-  assert.deepEqual(writes, [second, 'local/unknown']);
+  assert.deepEqual(writes, [second + '#low', 'local/unknown']);
   await ui.teardown();
 });
 
@@ -2513,7 +2521,7 @@ test('任务和历史按工作目录使用已有的显示名，保留等级，�
   await ui.teardown();
 });
 
-test('执行等级跟随所选模型，保存失败回退，切换模型清空旧等级，刷新不覆盖已有选择', async () => {
+test('执行等级跟随所选模型，保存失败回退，切换模型清空旧等级，刷新自动保存新等级', async () => {
   let selection = 'fake/a#high';
   let levels = ['low', 'high', 'custom'];
   let reads = 0;
@@ -2526,6 +2534,11 @@ test('执行等级跟随所选模型，保存失败回退，切换模型清空�
       if (args.model === 'fake/a#low') throw new Error('只读');
       selection = args.model ?? selection;
       return { ...panelData(name), model: selection };
+    }
+    if (name === 'opencode_sync_effort') {
+      assert.equal(args.previous, 'custom');
+      selection = args.model + '#' + args.next;
+      return { saved: true };
     }
     return panelData(name);
   });
@@ -2545,10 +2558,10 @@ test('执行等级跟随所选模型，保存失败回退，切换模型清空�
   assert.equal(reads, 1);
   levels = ['max'];
   await ui.click('refresh-models');
-  assert.equal(level.value, 'custom');
-  assert.ok(level.items.at(-1).hidden && level.items.at(-1).disabled);
-  assert.match(ui.element('execution-variant-note').textContent, /custom.*未在.*max/);
-  assert.equal(selection, 'fake/a#custom');
+  assert.equal(level.value, 'max');
+  assert.ok(!level.items.some(item => item.value === 'custom'));
+  assert.equal(ui.element('execution-variant-note').hidden, true);
+  assert.equal(selection, 'fake/a#max');
   level.value = '';
   await level.listeners.change();
   assert.equal(selection, 'fake/a');
@@ -4241,3 +4254,69 @@ test('执行器升级分别展示 CLI 和适配器，仅确认后发出一次请
   assert.equal(requests[0].confirm, true);
   assert.equal(requests[0].checkUpdates, undefined);
 });
+
+for (const engine of ['opencode', 'dsh', 'claude']) {
+  for (const scope of ['execution', 'project', 'conversation']) {
+    test(scope + ' ' + engine + ' 自动保存最高档，Max 恢复后不切回', async () => {
+      const id = '11111111-1111-4111-8111-111111111111';
+      const workspace = 'C:\\测试';
+      const model = engine === 'claude' ? 'opus' : 'lab/a';
+      const field = engine === 'opencode' ? 'model' : engine + 'Effort';
+      const value = effort => engine === 'opencode' ? model + '#' + effort : effort;
+      const defaults = { engine, [field]: value('max'), ...(engine !== 'opencode' && { [engine + 'Model']: model }) };
+      const backend = conversationBackend([{ conversationId: id, workspace }], defaults);
+      let levels = ['low', 'xhigh', 'high'];
+      const writes = [];
+      const ui = card((name, args) => {
+        if (name === 'opencode_list_models') {
+          const active = scope === 'execution' || args.workspace === workspace;
+          const list = active ? levels : ['max'];
+          return { models: [model], variants: { [model]: list }, efforts: list };
+        }
+        if (name === 'opencode_sync_effort') {
+          writes.push(args);
+          return { saved: true };
+        }
+        if (name === 'opencode_switch') return { ...panelData(name), ...defaults };
+        if (name === 'opencode_project' && args.action === 'read') {
+          return { global: defaults, workspace, effective: defaults,
+            overrides: { model: null, paused: false, outputDirectory: null } };
+        }
+        return backend.handler(name, args);
+      });
+      await ui.open(panelResult);
+      if (scope === 'project') {
+        await ui.click('scope-project');
+        ui.element('project-path').value = workspace;
+        await ui.click('project-load');
+      }
+      if (scope === 'conversation') {
+        await ui.click('scope-conversation');
+        ui.element('conversation-id').value = id;
+        await ui.click('conversation-load');
+      }
+      await settleUi();
+      assert.equal(writes.length, 1);
+      const write = writes[0];
+      assert.equal(write.engine, engine);
+      assert.equal(write.workspace, scope === 'execution' ? undefined : workspace);
+      assert.equal(write.conversationId, scope === 'conversation' ? id : undefined);
+      assert.equal(write.model, model);
+      assert.equal(write.previous, 'max');
+      assert.equal(write.next, 'xhigh');
+      const control = ui.element(scope + (engine === 'opencode' ? '-variant' : '-' + engine + '-effort'));
+      assert.equal(control.value, 'xhigh');
+      levels = ['max', 'xhigh', 'high'];
+      if (engine === 'opencode' && scope === 'project') {
+        await ui.click('project-save');
+        assert.equal(backend.calls.find(c => c.name === 'opencode_project' && c.args.action === 'save').args.overrides.model, value('xhigh'));
+      } else {
+        await ui.click(engine === 'opencode' && scope === 'execution' ? 'refresh-models' : scope + '-' + engine + '-refresh');
+      }
+      await settleUi();
+      assert.equal(writes.length, 1);
+      assert.equal(control.value, 'xhigh');
+      await ui.teardown();
+    });
+  }
+}

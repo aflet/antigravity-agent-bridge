@@ -9,6 +9,7 @@ import { probeDsh, probeDshCredential } from './dsh.mjs';
 import { findCli } from './cli.mjs';
 import { probeClaude } from './claude.mjs';
 import { describeHarness, harnessLevels } from './engines.mjs';
+import { recommendEffort } from './effort-options.mjs';
 import { helpLinks } from './help-links.mjs';
 
 const exec = promisify(execFile);
@@ -184,7 +185,8 @@ async function checkHarnessModel(add, project, { dshModel, dshEffort }) {
   if (credential.effortMismatch) {
     const { requested, recommended } = credential.effortMismatch;
     add('effort', '推理等级', 'info', '当前 Harness 模型未列出已保存的 ' + harnessLevels[requested] +
-      '。建议在设置中选择 ' + (harnessLevels[recommended] || '跟随 Harness') + '。原配置已保留。', { requested, recommended });
+      '。' + (recommended ? '在对应设置中刷新模型列表后会自动保存 ' + harnessLevels[recommended] + '。'
+        : '执行时将跟随 Harness 默认设置。'), { requested, recommended });
   }
   if (credential.status === 'info') {
     add('credential', 'Harness 模型凭据', 'info', credential.message, {
@@ -341,6 +343,10 @@ export async function selfCheck({ launcher, worker, dataRoot, modelSchema, selec
           guide: '在相同目录运行 opencode models，核对供应商与模型 ID。刷新列表后重新选择模型或改用默认设置。',
           link: helpLinks.models, navigate: 'models',
         });
+      } else if (variant && recommendEffort(variants[model], variant) !== variant) {
+        const next = recommendEffort(variants[model], variant);
+        add('models', '执行模型', 'ok', display + ' 未列出已选执行等级 ' + variant + '。执行前会自动选择 ' +
+          (next || '模型默认') + '。未验证模型连接。', { fallback: { display, variant, next } });
       } else if (variant && !variants[model]?.includes(variant)) {
         add('models', '执行模型', 'warning', display + ' 未列出已选执行等级 ' + variant + '。', {
           guide: '刷新模型列表，选择该模型支持的等级。若当前 CLI 未提供等级列表，可将执行等级改为默认。',

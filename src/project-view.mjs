@@ -1,4 +1,6 @@
 import { inheritedModel, modelPicker } from './model-view.mjs';
+import { effortSync, scopedCorrection } from './effort-view.mjs';
+import { effortPatch } from './effort-options.mjs';
 import { engineName, isClaudeModel, outputTokenKey, outputTokenKeys } from './engines.mjs';
 import { claudePicker, claudeSelection, sameClaude } from './claude-view.mjs';
 import { dshPicker, dshSelection, sameDsh } from './dsh-view.mjs';
@@ -37,13 +39,13 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
   let draftLimits = {};
   let savedLimits = {};
   let currentLimitKey;
-  const harness = dshPicker('project', showEffective, request);
+  const harness = dshPicker('project', showEffective, request, catalogReady);
   const claude = byId('project-claude');
-  const claudeChoice = claudePicker('project', request, showEffective);
+  const claudeChoice = claudePicker('project', request, showEffective, catalogReady);
   let savedClaude = claudeSelection();
   let claudeRequest;
   const opencode = byId('project-opencode');
-  const modelChoice = modelPicker({ project: true });
+  const modelChoice = modelPicker({ project: true, onChange: showEffective });
   const modelNote = byId('project-model-note');
   const inherit = byId('project-inherit');
   const output = byId('project-output');
@@ -71,6 +73,29 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
   let editing = false;
   let projects;
   const notes = new Map();
+  const syncLevel = effortSync(request, () => {
+    if (!panel || !workspace || editor.hidden || editing || engine.value !== savedEngine) return;
+    const selected = savedEngine || globalEngine;
+    if (selected === 'opencode' && loading) return;
+    const correction = scopedCorrection(selected, modelChoice, harness, claudeChoice,
+      savedModel ?? inheritedModel, savedDsh, savedClaude);
+    if (correction) return { panel, workspace, ...correction };
+  }, patch => {
+    if (patch.model) modelChoice.render(savedModel = patch.model);
+    if (patch.dshEffort) {
+      savedDsh = { ...savedDsh, ...patch };
+      harness.render({ ...harness.value(), ...patch });
+    }
+    if (patch.claudeEffort) claudeChoice.render(savedClaude = { ...savedClaude, ...patch });
+    Object.assign(effective, patch);
+    showEffective();
+    onChanged?.(workspace);
+  }, message => feedback(note, message, 'error'));
+
+  function catalogReady() {
+    showEffective();
+    void syncLevel();
+  }
 
   function feedback(element, message, level) {
     notes.set(element, { message, level });
@@ -121,15 +146,19 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
   function showEffective() {
     const selected = engine.value || globalEngine;
     renderEngineTip('project-engine-tip', selected);
-    const pending = engine.value !== savedEngine || !sameDsh(harness.value(), savedDsh) || !sameClaude(claudeChoice.value(), savedClaude) ||
+    const pending = engine.value !== savedEngine || modelChoice.value() !== (savedModel ?? inheritedModel) ||
+      !sameDsh(harness.value(), savedDsh) || !sameClaude(claudeChoice.value(), savedClaude) ||
       Object.keys(draftLimits).some(key => draftLimits[key] !== savedLimits[key]);
     const text = pending ? t('待保存', 'Unsaved') : effective.enabled ? t('当前生效', 'Active') : t('当前已暂停', 'Paused');
     const fields = [text, engineName(selected)];
-    if (selected === 'opencode' && engine.value === savedEngine) fields.push(modelChoice.describe(savedModel ?? globalModel));
+    if (selected === 'opencode') {
+      const choice = modelChoice.value();
+      fields.push(modelChoice.describe(modelChoice.effectiveSelection(choice === inheritedModel ? globalModel : choice)));
+    }
     if (selected === 'dsh') fields.push(harness.describe(globalDsh));
     if (selected === 'claude') {
       const chosen = claudeChoice.value();
-      const effort = chosen.claudeEffort || globalSettings.claudeEffort;
+      const effort = claudeChoice.effectiveEffort();
       fields.push(chosen.claudeModel || globalSettings.claudeModel || t('跟随 Claude Code 默认', 'Claude Code default'));
       if (effort && effort !== 'default') fields.push(t('推理 ', 'Effort ') + effort);
     }
@@ -144,6 +173,7 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
 
   function showEngine(refresh = false) {
     inheritedEngine();
+    modelChoice.inherit(globalModel);
     const selected = engine.value || globalEngine;
     const key = outputTokenKey(selected);
     byId('project-token-field').hidden = globalSettings[key] == null;
@@ -184,11 +214,15 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
       showEffective();
       feedback(modelNote, '');
     } catch {
-      if (id === catalogId) feedback(modelNote, '模型列表暂不可用，点击「读取」重试。', 'error');
+      if (id === catalogId) {
+        modelChoice.unavailable();
+        feedback(modelNote, '模型列表暂不可用，点击「读取」重试。', 'error');
+      }
     } finally {
       if (id === catalogId) {
         loading = false;
         modelChoice.setDisabled(editing || opencode.hidden);
+        void syncLevel();
       }
     }
   }
@@ -220,10 +254,14 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
       value != null && (!Number.isSafeInteger(value) || value <= 0))) {
       return feedback(note, '最大输出 Token 须为正整数，或留空继承全局。', 'error');
     }
+    const selected = engine.value || globalEngine;
+    const correction = selected === 'opencode' ? !loading && modelChoice.correction()
+      : selected === 'dsh' ? harness.correction() : claudeChoice.correction();
     const overrides = action === 'save' ? {
       paused: paused.checked, engine: engine.value || null, model: selection === inheritedModel ? null : selection,
       ...harness.value(),
       claudeModel, claudeEffort,
+      ...(correction && effortPatch(correction)),
       ...draftLimits,
       outputDirectory: inherit.checked ? null : output.value.trim(),
       verifier: command ? { command, timeoutSeconds } : null,
@@ -283,7 +321,10 @@ export function projectEditor(request, showFeedback, rememberNames, onChanged) {
       }
       feedback(note, error.message, 'error');
     } finally {
-      if (current === revision) setBusy(false);
+      if (current === revision) {
+        setBusy(false);
+        if (action !== 'reset') void syncLevel();
+      }
     }
   }
 

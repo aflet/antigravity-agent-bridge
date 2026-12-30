@@ -1,4 +1,5 @@
 import { inheritedModel, modelPicker } from './model-view.mjs';
+import { effortSync, scopedCorrection } from './effort-view.mjs';
 import { engineIds, engineName, outputTokenKey, outputTokenKeys } from './engines.mjs';
 import { claudePicker, claudeSelection, sameClaude } from './claude-view.mjs';
 import { dshPicker, dshSelection, sameDsh } from './dsh-view.mjs';
@@ -95,6 +96,30 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   let saveChain = Promise.resolve();
   let pendingToken = { key: null, value: undefined };
   const notes = new Map();
+  const syncLevel = effortSync(request, () => {
+    if (!panel || !conversationId || editor.hidden || reading || engine.value !== (savedEngine ?? '')) return;
+    const selected = savedEngine || inheritedEngine();
+    if (selected === 'opencode' && loading) return;
+    const correction = scopedCorrection(selected, modelChoice, harness, claudeChoice,
+      savedModel ?? inheritedModel, savedDsh, savedClaude);
+    if (correction) return { panel, conversationId, ...(workspace && { workspace }), ...correction };
+  }, patch => {
+    if (patch.model) modelChoice.render(savedModel = patch.model);
+    if (patch.dshEffort) {
+      savedDsh = { ...savedDsh, ...patch };
+      harness.render({ ...harness.value(), ...patch });
+    }
+    if (patch.claudeEffort) claudeChoice.render(savedClaude = { ...savedClaude, ...patch });
+    Object.assign(effective, patch);
+    source = 'conversation';
+    renderMeta();
+    showEffective();
+  }, message => feedback(note, message, 'error'));
+
+  function catalogReady() {
+    showEffective();
+    void syncLevel();
+  }
 
   function feedback(element, message, level) {
     notes.set(element, { message, level });
@@ -312,12 +337,12 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     if (selected === 'opencode') {
       const modelValue = modelChoice.value();
       const selection = modelValue === inheritedModel ? inheritedState.model : modelValue;
-      if (selection !== undefined) fields.push(modelChoice.describe(selection || ''));
+      if (selection !== undefined) fields.push(modelChoice.describe(modelChoice.effectiveSelection(selection || '')));
     }
     if (selected === 'dsh') fields.push(harness.describe(dshSelection(inheritedState)));
     if (selected === 'claude') {
       const chosen = claudeChoice.value();
-      const effort = chosen.claudeEffort || inheritedState.claudeEffort;
+      const effort = claudeChoice.effectiveEffort();
       const model = chosen.claudeModel === null || chosen.claudeModel === undefined
         ? (inheritedState.claudeModel || t('跟随 Claude Code 默认', 'Claude Code default'))
         : (chosen.claudeModel || t('跟随 Claude Code 默认', 'Claude Code default'));
@@ -341,6 +366,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
 
   function showEngine(refreshModels = false) {
     inheritedEngineLabel();
+    modelChoice.inherit(inheritedState.model);
     const selected = engine.value || inheritedEngine();
     const key = outputTokenKey(selected);
     byId('conversation-token-field').hidden = inheritedState[key] == null;
@@ -380,12 +406,16 @@ export function conversationEditor(request, showFeedback, rememberNames, options
       feedback(modelNote, '');
       if (opencodeRefresh) opencodeRefresh.disabled = editor.hidden || loading || opencode.hidden;
     } catch {
-      if (id === catalogId) feedback(modelNote, '模型列表暂不可用，点击「读取」重试。', 'error');
+      if (id === catalogId) {
+        modelChoice.unavailable();
+        feedback(modelNote, '模型列表暂不可用，点击「读取」重试。', 'error');
+      }
     } finally {
       if (id === catalogId) {
         loading = false;
         modelChoice.setDisabled(editor.hidden || reading || opencode.hidden);
         updateControls();
+        void syncLevel();
       }
     }
   }
@@ -450,6 +480,7 @@ export function conversationEditor(request, showFeedback, rememberNames, options
     renderMeta();
     list.update(state);
     restoreSavedControls(refreshModels);
+    void syncLevel();
     if (message !== undefined) feedback(note, message);
   }
 
@@ -632,13 +663,13 @@ export function conversationEditor(request, showFeedback, rememberNames, options
   const harness = dshPicker('conversation', (changes) => {
     showEffective();
     if (changes && typeof changes === 'object' && Object.keys(changes).length) void autoSave(changes);
-  }, request);
+  }, request, catalogReady);
   const claudeChoice = claudePicker('conversation', request, (selection) => {
     showEffective();
     if (selection && typeof selection === 'object') {
       void autoSave({ claudeModel: selection.claudeModel, claudeEffort: selection.claudeEffort });
     }
-  });
+  }, catalogReady);
 
   defaults.addEventListener('click', () => mode(false));
   scope.addEventListener('click', () => open());

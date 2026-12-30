@@ -190,6 +190,22 @@ test('Claude 模型目录使用无提示的 ACP 会话，等级按模型切换�
   assert.equal(s.jobs().length, 0);
 });
 
+test('Claude 自动保存 Sonnet 支持的最高档，切回 Opus 保留新档位', windows, async t => {
+  const s = setup(t);
+  const a = await s.start();
+  const args = { panel: a.panel, engine: 'claude', model: 'sonnet', previous: 'max', next: 'high' };
+  await a.settings({ engine: 'claude', claudeModel: 'sonnet', claudeEffort: 'max', claudeMaxOutputTokens: 6789 });
+  assert.equal((await a.call('sync_effort', args)).structuredContent?.saved, true);
+  await a.close();
+  const b = await s.start();
+  const state = (await b.settings({ claudeModel: 'opus' })).structuredContent;
+  assert.equal(state.claudeEffort, 'high');
+  assert.equal(state.claudeMaxOutputTokens, 6789);
+  assert.equal((await b.call('sync_effort', { ...args, panel: b.panel, model: 'opus',
+    previous: 'high', next: 'max' })).structuredContent?.saved, false);
+  assert.deepEqual(s.jobs(), []);
+});
+
 test('Claude 推理等级独立保存、按项目继承或恢复模型默认，不支持的等级不会提交任务', windows, async t => {
   const s = setup(t);
   const a = await s.start();

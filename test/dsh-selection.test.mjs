@@ -138,6 +138,35 @@ test('模型列表按引擎和工作区缓存，手动刷新，空列表和失�
   assert.deepEqual(s.jobs(), []);
 });
 
+test('Harness 自动保存项目和会话最高档，重启及恢复 Max 后仍保留 XHigh', windows, async t => {
+  const s = engines(t);
+  const a = await s.start();
+  const rows = JSON.parse(profile());
+  const target = rows.at(-1).config.providers.magpie.models[1];
+  target.reasoningEfforts = { low: 'low', xhigh: 'xhigh', high: 'high' };
+  s.localProfile(JSON.stringify(rows));
+  await panel(a, 'switch', { engine: 'dsh', dshModel: projectModel, dshEffort: 'max', dshTeam: true });
+  const change = { workspace: s.workspace, engine: 'dsh', model: projectModel, previous: 'max', next: 'xhigh' };
+  const chat = { workspace: s.workspace, conversationId: randomUUID() };
+  assert.equal((await panel(a, 'sync_effort', { ...change, ...chat })).saved, true);
+  assert.equal((await project(a, s.workspace)).saved, false);
+  await project(a, s.workspace, { outputDirectory: 'out', dshTeam: false });
+  assert.equal((await panel(a, 'sync_effort', change)).saved, true);
+  assert.equal((await panel(a, 'switch')).dshEffort, 'max');
+  await a.close();
+  target.reasoningEfforts.max = 'max';
+  s.localProfile(JSON.stringify(rows));
+  const b = await s.start();
+  assert.equal((await panel(b, 'sync_effort', { ...change, previous: 'xhigh', next: 'max' })).saved, false);
+  const saved = (await project(b, s.workspace)).overrides;
+  assert.equal(saved.dshEffort, 'xhigh');
+  assert.equal(saved.outputDirectory, 'out');
+  assert.equal(saved.dshTeam, false);
+  assert.equal((await panel(b, 'conversation', { ...chat, action: 'read' })).overrides.dshEffort, 'xhigh');
+  assert.equal((await panel(b, 'switch')).dshEffort, 'max');
+  assert.deepEqual(s.jobs(), []);
+});
+
 test('Harness 按工作区返回独立的模型等级，XHigh 贯通全局、项目、会话和预设', windows, async t => {
   const s = engines(t);
   const a = await s.start();
@@ -156,7 +185,7 @@ test('Harness 按工作区返回独立的模型等级，XHigh 贯通全局、项
   const mismatch = await panel(a, 'self_check', { workspace: s.workspace });
   const effort = mismatch.checks.find(row => row.id === 'effort');
   assert.equal(effort.status, 'info');
-  assert.match(effort.message, /Max.*XHigh.*已保留/);
+  assert.match(effort.message, /Max.*自动保存 XHigh/);
   assert.equal(mismatch.checks.find(row => row.id === 'cli').status, 'ok');
   assert.doesNotMatch(JSON.stringify(mismatch), /PRIVATE_WIRE/);
   assert.equal((await panel(a, 'switch')).dshEffort, 'max');

@@ -14,8 +14,8 @@ test('开关、模型、中文工作区、结果摘要和附件清理', windows,
   const s = scenario(t);
   const a = await s.start();
   const tools = (await a.client.listTools()).tools;
-  assert.equal(tools.length, 28);
-  for (const name of ['opencode_permission', 'opencode_permission_rules', 'opencode_execution_preview']) {
+  assert.equal(tools.length, 29);
+  for (const name of ['opencode_permission', 'opencode_permission_rules', 'opencode_execution_preview', 'opencode_sync_effort']) {
     assert.deepEqual(tools.find(tool => tool.name === name)?._meta.ui.visibility, ['app']);
   }
   assert.deepEqual(tools.find((tool) => tool.name === 'opencode_execution_choice')?._meta.ui.visibility, ['app']);

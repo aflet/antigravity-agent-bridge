@@ -16,6 +16,10 @@ test('模型默认、明确无等级和未知能力分开处理，推荐最高�
   assert.equal(recommendEffort(['low', 'high', 'max'], 'xhigh'), 'max');
   assert.equal(recommendEffort(['custom'], 'max'), '');
   assert.equal(recommendEffort(['custom'], 'custom'), 'custom');
+  assert.equal(recommendEffort(['off'], 'max'), 'off');
+  assert.equal(recommendEffort(['none', 'high', 'XHigh', 'low'], 'max'), 'XHigh');
+  assert.equal(recommendEffort(['low', 'max', 'high'], 'low'), 'low');
+  assert.equal(recommendEffort(['none', 'high', 'medium', 'low'], 'xhigh'), 'high');
 });
 
 test('三个执行器使用换模型后返回的最新等级，拒绝失效档位且不静默改档', async () => {

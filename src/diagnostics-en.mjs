@@ -39,6 +39,11 @@ function directory(item) {
 }
 
 function modelList(item) {
+  if (item.fallback) {
+    const { display, variant, next } = item.fallback;
+    return [display + ' does not list the selected effort level ' + variant + '. The run will default to ' +
+      (next || 'the model default') + '. Connection not tested.'];
+  }
   const { message } = item;
   const harnessGuide = 'Check the Harness ACP profile in the current directory, refresh the model list and select an available model.';
   if (message === '所选 Harness 模型不在当前 ACP 模型列表中，请刷新列表并重新选择。') {
@@ -171,7 +176,8 @@ function describe(item, report) {
     case 'shell': case 'cli': return executable(item, report);
     case 'models': return modelList(item);
     case 'effort': return ['The current Harness model does not list the saved level ' + harnessLevels[item.requested] +
-      '. We recommend choosing ' + (harnessLevels[item.recommended] || 'Harness default') + ' in Settings. Your settings are unchanged.'];
+      (item.recommended ? '. Refresh the model list in settings to automatically save ' + harnessLevels[item.recommended] + '.'
+        : '. The run will use the Harness default.')];
     case 'credential': return credential(item, report);
   }
   return [message, guide];
