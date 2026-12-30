@@ -44,7 +44,7 @@ export function repairPreview(scope, item, plan) {
     : scope.language === 'en' ? 'Unknown engine' : '引擎待确认';
   if (scope.language === 'en') {
     const action = plan?.kind === 'path' ? 'restore a verified program path for this plugin'
-      : plan?.kind === 'install' ? 'install the official CLI for this plugin only' : '';
+      : plan?.kind === 'install' ? 'install the official CLI or repair its launcher globally with npm' : '';
     return [
       aiRepairHeaderEn,
       'Windows · ' + (scope.project ? 'Project' : 'Global') + ' · ' + engine + ' · ' +
@@ -54,7 +54,7 @@ export function repairPreview(scope, item, plan) {
     ].join('\n');
   }
   const action = plan?.kind === 'path' ? '仅为插件恢复已核实的程序路径'
-    : plan?.kind === 'install' ? '为插件单独安装指定的官方 CLI' : '';
+    : plan?.kind === 'install' ? '用 npm 全局安装指定的官方 CLI 或修复命令入口' : '';
   return [
     aiRepairHeader,
     'Windows · ' + (scope.project ? '项目' : '全局') + ' · ' + engine + ' · ' +

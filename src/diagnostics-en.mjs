@@ -174,6 +174,7 @@ function describe(item, report) {
 }
 
 const repairGuides = new Map([
+  ['无法确认 npm 全局目录，请运行 npm prefix -g 检查配置。', 'Cannot locate the global npm directory. Check npm prefix -g.'],
   ['此项需要手动处理。', 'This item requires manual repair.'],
   ['系统目录中的 powershell.exe 不可用，请修复 Windows PowerShell 5.1 后复检。', 'The system copy of powershell.exe is unavailable. Repair Windows PowerShell 5.1 and check again.'],
   ['当前 Windows 架构不支持自动安装。', 'Automatic installation is unavailable on this Windows architecture.'],
@@ -183,12 +184,12 @@ const repairGuides = new Map([
 ]);
 
 function repairDetail(detail) {
-  const restore = /^找到 (OpenCode|DeepSeek Harness|Windows PowerShell) ([\w.+-]+)（(.+)）。仅为本插件和子进程恢复路径，不修改系统 PATH。$/.exec(detail);
+  const restore = /^找到 (OpenCode|DeepSeek Harness|Claude Code|Windows PowerShell) ([\w.+-]+)（(.+)）。仅为本插件和子进程恢复路径，不修改系统 PATH。$/.exec(detail);
   if (restore) return 'Found ' + restore[1] + ' ' + restore[2] + ' (' + restore[3] +
     '). Restore this path for the plugin and its child processes only. The system PATH stays unchanged.';
-  const install = /^通过 npm 从官方仓库下载 (@[\w./-]+@[\w.+-]+) 及依赖，安装到插件数据目录 (.+)。首次下载可能需要数分钟。仅供本插件使用，保留现有安装和配置，不修改系统 PATH。$/.exec(detail);
-  if (install) return 'Download ' + install[1] + ' and its dependencies from the official npm registry and install them in ' +
-    install[2] + '. The first download may take several minutes. Only the plugin will use this copy. Existing installations, settings and system PATH stay unchanged.';
+  const install = /^在 npm 全局目录 (.+) 中(安装或修复|升级) (.+)。使用此目录的其他程序也会受影响。请先结束相关任务。保留设置，不修改系统 PATH。$/.exec(detail);
+  if (install) return (install[2] === '升级' ? 'Upgrade ' : 'Install or repair ') + install[3].replaceAll('、', ', ') +
+    ' in the global npm folder ' + install[1] + '. Other tools using this folder will also be affected. Finish active tasks first. Settings and system PATH stay unchanged.';
   return detail;
 }
 
@@ -208,8 +209,9 @@ function localize(item, report) {
   }
   if (item.repair) {
     result.repair = { ...item.repair,
-      label: item.repair.label.replace(/^恢复 (Windows PowerShell|OpenCode|DeepSeek Harness) 路径$/, 'Restore $1 path')
-        .replace(/^安装 (OpenCode|DeepSeek Harness) CLI$/, 'Install $1 CLI'),
+      label: item.repair.label.replace(/^恢复 (Windows PowerShell|OpenCode|DeepSeek Harness|Claude Code) 路径$/, 'Restore $1 path')
+        .replace(/^修复 (OpenCode|DeepSeek Harness|Claude Code)（npm 全局）$/, 'Repair $1 (global npm)')
+        .replace(/^升级 (OpenCode|DeepSeek Harness|Claude Code)（npm 全局）$/, 'Upgrade $1 (global npm)'),
       detail: repairDetail(item.repair.detail) };
   }
   if (item.aiRepair?.detail) result.aiRepair = { ...item.aiRepair, detail: repairDetail(item.aiRepair.detail) };
@@ -221,12 +223,14 @@ export function englishReport(report) {
 }
 
 const outcomes = new Map([
+  ['升级后验证失败，已恢复原版本。', 'Upgrade verification failed. The previous versions were restored.'],
+  ['升级后验证失败，未能恢复原版本。请检查 npm 全局安装。', 'Upgrade verification failed and the previous versions could not be restored. Check the global npm installation.'],
   ['修复超时，请检查网络连接或程序响应后重试。', 'Repair timed out. Check the connection or program response and retry.'],
   ['没有足够权限，请检查插件数据目录及程序的读写权限。', 'Permission denied. Check access to the plugin data directory and the program.'],
   ['磁盘空间不足，请释放空间后重试。', 'Free up disk space and retry.'],
   ['无法下载官方 npm 包，请检查网络、代理或证书设置。', 'The npm download failed. Check your network, proxy or certificate settings.'],
   ['当前 Node.js 版本或 Windows 架构不兼容，请按说明手动安装。', 'Incompatible Node.js version or Windows architecture. Follow the manual installation steps.'],
-  ['修复未完成，请检查程序版本、npm 和插件数据目录。原有安装和配置已保留。', 'Repair incomplete. Check the program version, npm and the plugin data directory. Existing installations and settings are intact.'],
+  ['修复未完成，请检查全局安装和 npm 配置后复检。', 'Repair incomplete. Check the global installation and npm settings, then try again.'],
   ['另一个窗口正在修复环境，请稍后复检。', 'Repair is running in another window. Check again later.'],
   ['修复方案无效，请重新自检。', 'Invalid repair plan. Run the check again.'],
   ['插件修复目录不能是链接，请检查后重试。', 'The plugin repair directory cannot be a link. Check the path and retry.'],
@@ -244,6 +248,6 @@ const outcomes = new Map([
 
 export function englishRepairMessage(message) {
   return message.split(/(?<=。) /).map((part) => outcomes.get(part) ?? part
-    .replace(/^((?:OpenCode|DeepSeek Harness) [\w.+-]+) 已安装至插件目录。$/, '$1 installed in the plugin directory.')
-    .replace(/^((?:Windows PowerShell|OpenCode|DeepSeek Harness) [\w.+-]+) 路径已恢复。$/, 'Restored the path to $1.')).join(' ');
+    .replace(/^((?:OpenCode|DeepSeek Harness|Claude Code) [\w.+-]+) 已通过 npm 全局安装或更新。$/, '$1 installed or updated globally with npm.')
+    .replace(/^((?:Windows PowerShell|OpenCode|DeepSeek Harness|Claude Code) [\w.+-]+) 路径已恢复。$/, 'Restored the path to $1.')).join(' ');
 }

@@ -19,7 +19,7 @@ export function repairController({ tools, context, inspect, invalidate, now = Da
     return sessions.get(panel) === session && session.expires > now();
   }
 
-  async function check(panel, workspace, conversationId = '') {
+  async function check(panel, workspace, conversationId = '', checkUpdates = false) {
     for (const [key, entry] of sessions) if (!current(key, entry)) sessions.delete(key);
     // A new inspection supersedes even an older inspection that is still running.
     const session = { workspace, conversationId: conversationId || '', expires: now() + lifetime, actions: new Map(), aiActions: new Map() };
@@ -53,7 +53,24 @@ export function repairController({ tools, context, inspect, invalidate, now = Da
         item.guide = [item.guide, '未能生成自动修复方案，请按说明手动处理后复检。'].filter(Boolean).join(' ');
       }
     }
+    // Registry access is opt-in. Upgrade grants are local to this panel and
+    // must not be forwarded to a model, including when the CLI check failed.
+    const cli = report.checks.find(item => item.id === 'cli');
+    if (checkUpdates && cli && !scope.issue && !failed('runtime') && !failed('workspace')) {
+      try {
+        const { dir, versions, plan } = await tools.updates(scope.engine);
+        if (!current(panel, session)) return report;
+        cli.npm = { dir, versions };
+        if (plan?.kind === 'upgrade') {
+          if (cli.repair) session.actions.delete(cli.repair.token);
+          const token = randomUUID();
+          session.actions.set(token, { plan, id: cli.id });
+          cli.repair = { token, label: plan.label, detail: plan.detail, upgrade: true };
+        }
+      } catch { cli.npm = { unavailable: true }; }
+    }
     if (current(panel, session)) for (const item of report.checks) {
+      if (item.repair?.upgrade) continue;
       const plan = session.actions.get(item.repair?.token)?.plan;
       const preview = repairPreview(scope, item, plan);
       if (!preview) continue;
@@ -116,7 +133,7 @@ export function repairController({ tools, context, inspect, invalidate, now = Da
       let result;
       try {
         result = await tools.apply(action.plan, (stage) => {
-          if (['installing', 'restoring', 'verifying'].includes(stage)) operation.stage = stage;
+          if (['installing', 'restoring', 'verifying', 'rollback'].includes(stage)) operation.stage = stage;
         });
       } catch {
         result = { ok: false, message: '修复过程中出现异常，请检查权限和磁盘空间。' };

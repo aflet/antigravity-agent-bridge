@@ -1,16 +1,16 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { constants, copyFileSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { engines, globalPackages, changePackages, verifiedPackages, latestVersions } from './global-cli.mjs';
+import { compareVersions, validVersion } from './update-release.mjs';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { writeSharedJson } from './jobs.mjs';
 
 const execute = promisify(execFile);
-const packages = { opencode: '@opencode/cli@2.5.1', dsh: '@deepseek-ai/dsh@0.3.0-rc.2' };
-const names = { opencode: 'OpenCode', dsh: 'DeepSeek Harness', shell: 'Windows PowerShell' };
-const binaries = { opencode: ['opencode.cmd', 'opencode.exe'], dsh: ['dsh.exe', 'dsh.cmd'], shell: ['powershell.exe'] };
-const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const names = { opencode: 'OpenCode', dsh: 'DeepSeek Harness', claude: 'Claude Code', shell: 'Windows PowerShell' };
+const binaries = { opencode: ['opencode.cmd', 'opencode.exe'], dsh: ['dsh.cmd', 'dsh.exe'], claude: ['claude.cmd', 'claude.exe'], shell: ['powershell.exe'] };
 const guide = (detail) => ({ kind: 'guide', detail });
 const failed = (message) => ({ ok: false, message });
 const join = (dir, ...rest) => dir && path.join(dir, ...rest);
@@ -39,36 +39,12 @@ function file(target) {
   catch { return false; }
 }
 
-function privateFolder(root, folder) {
-  const dir = lstatSync(folder, { bigint: true });
-  if (!dir.isDirectory() || dir.isSymbolicLink() || lstatSync(root).isSymbolicLink() ||
-    !uuid.test(path.basename(folder)) ||
-    path.dirname(realpathSync(folder)).toLowerCase() !== realpathSync(root).toLowerCase()) throw new Error();
-  return dir;
-}
-
-// A failed npm install can leave a partial tree. Never follow a junction or
-// remove an unrelated replacement that appeared while npm was running.
-function discard(root, { folder, identity }) {
-  const current = privateFolder(root, folder);
-  if (current.dev !== identity.dev || current.ino !== identity.ino) return;
-  const pending = [folder];
-  while (pending.length) {
-    const parent = pending.pop();
-    for (const item of readdirSync(parent, { withFileTypes: true })) {
-      if (item.isSymbolicLink()) return;
-      if (item.isDirectory()) pending.push(path.join(parent, item.name));
-    }
-  }
-  rmSync(folder, { recursive: true, force: true });
-}
-
 function acceptsNode(version, engine) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
   if (!match) return false;
   const [, major, minor, patch] = match.map(Number);
-  if (engine === 'opencode') return major >= 22;
-  // @deepseek-ai/dsh@0.3.0-rc.2 declares ^24.22.3 || >=26.13.1.
+  if (engine !== 'dsh') return major >= 22;
+  // @deepseek-ai/dsh@0.3.0-rc.5 declares ^24.22.3 || >=26.13.1.
   return (major === 24 && (minor > 22 || (minor === 22 && patch >= 3))) ||
     major > 26 || (major === 26 && (minor > 13 || (minor === 13 && patch >= 1)));
 }
@@ -82,7 +58,7 @@ function failure(error) {
     return failed('无法下载官方 npm 包，请检查网络、代理或证书设置。');
   }
   if (/EBADENGINE|EBADPLATFORM/i.test(category)) return failed('当前 Node.js 版本或 Windows 架构不兼容，请按说明手动安装。');
-  return failed('修复未完成，请检查程序版本、npm 和插件数据目录。原有安装和配置已保留。');
+  return failed('修复未完成，请检查全局安装和 npm 配置后复检。');
 }
 
 // A named pipe is released by Windows even if the owning plugin host exits.
@@ -109,7 +85,8 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
   const shell = path.join(system, 'WindowsPowerShell', 'v1.0');
   const ps = path.join(shell, 'powershell.exe');
   const nodeDirs = [path.dirname(nodePath), join(env.ProgramFiles, 'nodejs'), join(env.LOCALAPPDATA, 'Programs', 'nodejs')];
-  const npmDirs = [join(env.APPDATA, 'npm'), env.NPM_CONFIG_PREFIX, env.npm_config_prefix];
+  const npmDirs = [env.NPM_CONFIG_PREFIX, env.npm_config_prefix, join(env.APPDATA, 'npm')];
+  let verifiedPrefix;
   const userDirs = [];
   let userPathLoaded = false;
   const saved = (tool) => path.join(root, tool + '.json');
@@ -121,63 +98,86 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
     } catch { return ''; }
   }
 
-  function known(tool, includeUser = true) {
-    if (tool === 'shell') return [shell];
-    const app = tool === 'opencode' ? 'OpenCode' : 'DeepSeek Harness';
-    return directories([
-      join(env.USERPROFILE, tool === 'opencode' ? '.opencode' : '.dsh', 'bin'),
-      join(env.USERPROFILE, '.local', 'bin'), join(env.LOCALAPPDATA, 'Programs', app),
-      join(env.LOCALAPPDATA, 'Programs', app, 'bin'), join(env.ProgramFiles, app),
-      ...npmDirs, ...nodeDirs, ...initial.split(separator), ...(includeUser ? userDirs : []),
-    ]);
+  // Old releases inserted repair/<uuid>/bin before every system command.
+  // Leave those files untouched but never select them, even on an inherited PATH.
+  function external(dir) {
+    if (!local(dir)) return false;
+    const relative = path.relative(root, dir);
+    return path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep);
   }
 
-  // A record may select a trusted directory or one generated installation.
-  // Never accept an arbitrary executable, command line, or PATH from JSON.
+  function npmRun(node, npm) {
+    return (args, timeout) => invoke(node, [npm, ...args], { timeout });
+  }
+
+  function safePrefix(output) {
+    const dir = output.trim();
+    if (!external(dir) || !directories([dir]).length || path.parse(dir).root === dir) throw new Error('Invalid npm prefix');
+    return path.resolve(dir);
+  }
+
+  async function globalPrefix(run) {
+    return safePrefix((await run(['prefix', '--global'], 6_000)).stdout);
+  }
+
+  function known(tool, includeUser = true) {
+    if (tool === 'shell') return [shell];
+    return directories([...npmDirs, ...nodeDirs, ...initial.split(separator), ...(includeUser ? userDirs : [])]).filter(external);
+  }
+
   function resolved(tool, record) {
     const { dir, installation, binary } = record;
-    if (!binaries[tool].includes(binary)) return;
-    if (installation !== undefined) {
-      if (typeof installation !== 'string' || !uuid.test(installation) || tool === 'shell' || dir !== undefined ||
-        binary !== (tool === 'dsh' ? 'dsh.cmd' : 'opencode.exe')) return;
-      const folder = path.join(root, installation, 'bin');
-      const target = path.join(folder, binary);
-      if (file(target) && realpathSync(target).toLowerCase() === path.join(realpathSync(root), installation, 'bin', binary).toLowerCase()) {
-        return folder;
-      }
-    } else if (local(dir)) {
-      // Most records need no subprocess. A directory only on the current
-      // Windows user's PATH must be revalidated on a fresh plugin host.
-      if (record.userPath === true && tool !== 'shell' && !userPathLoaded && !known(tool, false).includes(dir)) {
-        if (!file(ps)) return;
-        const result = runSync(ps, pathQuery, { env: { ...env }, cwd: dataRoot, windowsHide: true,
-          encoding: 'utf8', timeout: 4_000, maxBuffer: 256 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-        updateUserPath(result);
-      }
-      if (known(tool).includes(dir) && file(path.join(dir, binary))) return dir;
+    if (installation !== undefined || !binaries[tool].includes(binary) || !external(dir)) return;
+    if (record.userPath === true && tool !== 'shell' && !userPathLoaded && !known(tool, false).includes(dir)) {
+      if (!file(ps)) return;
+      const result = runSync(ps, pathQuery, { env: { ...env }, cwd: dataRoot, windowsHide: true,
+        encoding: 'utf8', timeout: 4_000, maxBuffer: 256 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+      updateUserPath(result);
     }
+    // A custom prefix from the user's .npmrc may be absent from the host PATH.
+    // Never trust a prefix read only from the saved JSON.
+    if (record.global && !known(tool).includes(dir) && tool !== 'shell') {
+      if (verifiedPrefix === undefined) {
+        verifiedPrefix = '';
+        const { node, npm } = runtimeFiles();
+        if (node && npm) verifiedPrefix = safePrefix(runSync(node, [npm, 'prefix', '--global'], {
+          env: { ...env }, cwd: dataRoot, windowsHide: true, encoding: 'utf8', timeout: 6_000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }));
+      }
+      if (dir === verifiedPrefix && file(path.join(dir, binary))) return dir;
+    }
+    if (known(tool).includes(dir) && file(path.join(dir, binary))) return dir;
   }
 
   function restore() {
     if (platform !== 'win32') return;
-    const installed = [];
     const recovered = [];
-    for (const tool of ['shell', 'opencode', 'dsh']) {
+    for (const tool of ['shell', ...engines]) {
       try {
         if (lstatSync(root).isSymbolicLink()) break;
         const record = saved(tool);
         const stat = lstatSync(record);
         if (!stat.isFile() || stat.size > 8192) continue;
-        const value = JSON.parse(readFileSync(record, 'utf8'));
-        const dir = resolved(tool, value);
-        if (dir) (value.installation ? installed : recovered).push(dir);
-      } catch { /* Missing, stale and malformed records are ignored independently. */ }
+        const dir = resolved(tool, JSON.parse(readFileSync(record, 'utf8')));
+        if (dir) recovered.push(dir);
+      } catch { /* Ignore invalid records independently. */ }
     }
-    // A recovered global npm directory may also contain a broken copy of
-    // the other engine. Put the dedicated, single-command directories first.
-    const dirs = [...new Set([...installed, ...recovered])];
-    const paths = dirs.length ? [...dirs, ...initial.split(separator).filter((entry) =>
-      entry && !dirs.some((dir) => dir.toLowerCase() === entry.toLowerCase()))].join(separator) : initial;
+    // Respect hosts that deliberately restrict PATH. Extra directories must be
+    // explicitly restored by the user before they can participate in lookup.
+    const inherited = directories(initial.split(separator));
+    const allowed = new Set([...recovered, ...inherited].map(dir => dir.toLowerCase()));
+    const shared = directories([verifiedPrefix, ...npmDirs, ...recovered, ...inherited]).filter(dir =>
+      allowed.has(dir.toLowerCase()) && external(dir) && engines.some(engine => {
+        if (!file(path.join(dir, binaries[engine][0]))) return false;
+        try { return globalPackages(dir, engine).some(p => p.version && p.linked); }
+        catch { return false; }
+      }));
+    const dirs = [...new Set([...shared, ...recovered])];
+    const paths = [...dirs, ...initial.split(separator).filter(entry => {
+      const dir = entry.trim().replace(/^"|"$/g, '');
+      return (!local(dir) || external(dir)) && !dirs.some(d => d.toLowerCase() === dir.toLowerCase());
+    })].filter(Boolean).join(separator);
     if (paths !== (env[variable] || '')) env[variable] = paths;
     return paths;
   }
@@ -196,7 +196,7 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
       : invoke(target, flags);
     const { stdout } = await check(args);
     const version = stdout.match(/\bv?(\d+\.\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)/)?.[1];
-    if (!version) return;
+    if (!version || (tool === 'claude' && (!validVersion(version) || compareVersions(version, '2.1.327') < 0))) return;
     if (tool === 'opencode' && !/(?:^|\s)acp\b|Agent Client Protocol/i.test((await check(['acp', '--help'])).stdout)) return;
     return version;
   }
@@ -214,21 +214,67 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
   }
 
   function propose(action, label, detail) {
-    const plan = Object.freeze({ kind: action.install ? 'install' : 'path', label, detail });
+    const plan = Object.freeze({ kind: action.updates ? 'upgrade' : action.install ? 'install' : 'path', label, detail });
     actions.set(plan, { ...action, revision: revision(action.tool) });
     return plan;
   }
 
+  function runtimeFiles() {
+    const dirs = directories([...nodeDirs, ...npmDirs, ...initial.split(separator), ...userDirs]).filter(external);
+    const npm = dirs.map(dir => path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js')).find(file);
+    const nodes = dirs.map(dir => path.join(dir, 'node.exe')).filter(file).slice(0, 4);
+    return { npm, nodes, node: nodes[0] };
+  }
+
+  async function runtime(tool) {
+    const { npm, nodes } = runtimeFiles();
+    if (!npm) return guide('未找到 npm，请安装含 npm 的 Node.js 后复检。');
+    let callsFailedForPrefix = false;
+    for (const node of nodes) {
+      try {
+        if (!acceptsNode((await invoke(node, ['--version'])).stdout, tool)) continue;
+        callsFailedForPrefix = true;
+        const dir = await globalPrefix(npmRun(node, npm));
+        return { node, npm, dir, installed: globalPackages(dir, tool) };
+      } catch { /* Try another trusted runtime. */ }
+    }
+    if (nodes.length && callsFailedForPrefix) return guide('无法确认 npm 全局目录，请运行 npm prefix -g 检查配置。');
+    return guide(tool === 'dsh' ? '需要 Node.js 24.22.3 以上的 24.x，或 26.13.1 及以上版本，请升级后复检。'
+      : '需要 Node.js 22 或更高版本，请安装后复检。');
+  }
+
+  function npmPlan(tool, target, updates) {
+    const { dir, installed } = target;
+    const allInstalled = installed.every(p => p.version);
+    const specs = updates ? updates.map(p => p.name + '@' + p.latest) :
+      installed.filter(p => !p.version || !p.linked || allInstalled).map(p => p.name + '@' + (p.version || 'latest'));
+    const label = (updates ? '升级 ' : '修复 ') + names[tool] + '（npm 全局）';
+    return propose({ tool, ...target, updates, install: true, binary: binaries[tool][0] }, label,
+      '在 npm 全局目录 ' + dir + ' 中' + (updates ? '升级' : '安装或修复') + ' ' + specs.join('、') +
+      '。使用此目录的其他程序也会受影响。请先结束相关任务。保留设置，不修改系统 PATH。');
+  }
+
+  async function updates(tool) {
+    if (platform !== 'win32' || !engines.includes(tool)) throw new Error('Unsupported engine');
+    const target = await runtime(tool);
+    if (!target.dir) throw new Error('Cannot locate global installation');
+    const versions = await latestVersions(npmRun(target.node, target.npm), target.installed);
+    const available = versions.filter(p => p.upgrade);
+    const plan = available.length && target.installed.every(p => p.version && p.linked)
+      ? npmPlan(tool, target, available) : undefined;
+    return { dir: target.dir, versions, plan };
+  }
+
   async function plan(engine, id) {
-    if (platform !== 'win32' || !['opencode', 'dsh'].includes(engine) || !['cli', 'shell'].includes(id)) {
+    if (platform !== 'win32' || !engines.includes(engine) || !['cli', 'shell'].includes(id)) {
       return guide('此项需要手动处理。');
     }
     const tool = id === 'shell' ? 'shell' : engine;
     if (tool !== 'shell') await readPath();
     let attempts = 0;
     for (const dir of known(tool)) {
-      const binary = binaries[tool].find((name) => file(path.join(dir, name)));
-      if (!binary) continue;
+      const binary = binaries[tool].find(name => file(path.join(dir, name)));
+      if (!binary || (tool === 'claude' && !file(path.join(dir, 'claude-agent-acp.cmd')))) continue;
       if (++attempts > 4) break;
       try {
         const version = await inspect(tool, path.join(dir, binary));
@@ -239,106 +285,83 @@ export function createRepairTools({ dataRoot, env = process.env, run = execute, 
     }
     if (tool === 'shell') return guide('系统目录中的 powershell.exe 不可用，请修复 Windows PowerShell 5.1 后复检。');
     if (!['x64', 'arm64'].includes(arch)) return guide('当前 Windows 架构不支持自动安装。');
-    const dirs = directories([...nodeDirs, ...npmDirs, ...initial.split(separator), ...userDirs]);
-    const npm = dirs.map((dir) => path.join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js')).find(file);
-    if (!npm) return guide('未找到 npm，请安装含 npm 的 Node.js 后复检。');
-    let probes = 0;
-    for (const dir of dirs) {
-      const node = path.join(dir, 'node.exe');
-      if (!file(node)) continue;
-      if (++probes > 4) break;
+    const target = await runtime(tool);
+    if (!target.dir) return target;
+    const { dir, installed } = target;
+    if (installed.every(p => p.version && p.linked)) {
       try {
-        const version = (await invoke(node, ['--version'])).stdout;
-        if (acceptsNode(version, engine)) return propose({ tool, install: true, npm, node },
-          '安装 ' + names[tool] + ' CLI', '通过 npm 从官方仓库下载 ' + packages[tool] +
-          ' 及依赖，安装到插件数据目录 ' + root + '。首次下载可能需要数分钟。仅供本插件使用，保留现有安装和配置，不修改系统 PATH。');
-      } catch { /* Look for another compatible Node installation. */ }
+        const binary = binaries[tool][0];
+        const version = await inspect(tool, path.join(dir, binary));
+        if (version) return propose({ tool, dir, binary, global: true }, '恢复 ' + names[tool] + ' 路径',
+          '找到 ' + names[tool] + ' ' + version + '（' + path.join(dir, binary) +
+          '）。仅为本插件和子进程恢复路径，不修改系统 PATH。');
+      } catch { /* A package with a broken launcher may need relinking. */ }
     }
-    return guide(tool === 'dsh' ? '需要 Node.js 24.22.3 以上的 24.x，或 26.13.1 及以上版本，请升级后复检。'
-      : '需要 Node.js 22 或更高版本，请安装后复检。');
+    return npmPlan(tool, target);
   }
 
-  async function install({ tool, npm, node }, folder, onStage) {
-    if (!file(node) || !file(npm) || !acceptsNode((await invoke(node, ['--version'])).stdout, tool)) {
-      throw Object.assign(new Error(), { code: 'EBADENGINE' });
-    }
-    onStage?.('installing');
-    await invoke(node, [npm, 'install', '--global=false', '--prefix', folder, '--ignore-scripts', '--no-bin-links',
-      '--no-package-lock', '--no-save', '--no-audit', '--no-fund', '--workspaces=false', '--include=optional',
-      '--registry=https://registry.npmjs.org/', '--fetch-retries=1', packages[tool]],
-    { cwd: folder, timeout: 8 * 60_000 });
-    onStage?.('verifying');
-    const modules = path.join(folder, 'node_modules');
-    const bin = path.join(folder, 'bin');
-    mkdirSync(bin);
-    // Keep dependency executables out of PATH. Do not run package lifecycle scripts.
-    if (tool === 'dsh') {
-      if (!file(path.join(modules, '@deepseek-ai', 'dsh', 'lib', 'bin.js'))) throw new Error();
-      const shim = '@echo off\r\nsetlocal DisableDelayedExpansion\r\nchcp 65001 >nul\r\n"' +
-        node.replaceAll('%', '%%') + '" "%~dp0..\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js" %*\r\n';
-      writeFileSync(path.join(bin, 'dsh.cmd'), shim, { flag: 'wx' });
-      return 'dsh.cmd';
-    }
-    // The official postinstall normally links the matching optional native package.
-    const manifest = JSON.parse(readFileSync(path.join(modules, '@opencode', 'cli', 'package.json'), 'utf8'));
-    const source = manifest.opencodeSourceBinary ?? 'opencode';
-    if (!/^[a-z0-9-]+$/i.test(source)) throw new Error();
-    const variants = arch === 'x64' ? ['x64', 'x64-baseline'] : ['arm64'];
-    for (const variant of variants) {
-      const exe = path.join(modules, '@opencode', 'cli-windows-' + variant, 'bin', source + '.exe');
-      if (!file(exe)) continue;
-      try {
-        if (await inspect(tool, exe) !== '2.5.1') continue;
-      } catch { continue; }
-      const destination = path.join(bin, 'opencode.exe');
-      try { linkSync(exe, destination); }
-      catch { copyFileSync(exe, destination, constants.COPYFILE_EXCL); }
-      return 'opencode.exe';
-    }
-    throw Object.assign(new Error(), { code: 'EBADPLATFORM' });
+  async function revertUpgrade(action, onStage) {
+    const notRestored = failed('升级后验证失败，未能恢复原版本。请检查 npm 全局安装。');
+    try {
+      // Never overwrite another change made during the upgrade.
+      const run = npmRun(action.node, action.npm);
+      if (await globalPrefix(run) !== action.dir || !verifiedPackages(action)) return notRestored;
+      onStage?.('rollback');
+      const updates = action.updates.map(p => ({ ...p, latest: p.version }));
+      await changePackages(run, { ...action, updates }, 90_000);
+      if (!verifiedPackages({ ...action, updates })) return notRestored;
+      return failed('升级后验证失败，已恢复原版本。');
+    } catch { return notRestored; }
   }
 
   async function apply(plan, onStage) {
     const action = actions.get(plan);
     if (!action) return failed('修复方案无效，请重新自检。');
     actions.delete(plan);
-    const { tool } = action;
+    const { tool, dir, binary } = action;
+    const stale = () => failed('另一个窗口已更新该项，请复检后再决定是否修复。');
     try {
       mkdirSync(root, { recursive: true });
       if (lstatSync(root).isSymbolicLink()) return failed('插件修复目录不能是链接，请检查后重试。');
       return await exclusive(root, async () => {
         if (revision(tool) !== action.revision) {
           restore();
-          return failed('另一个窗口已更新该项，请复检后再决定是否修复。');
+          return stale();
         }
-        let record = { dir: action.dir, binary: action.binary };
-        if (!action.install && !known(tool, false).includes(action.dir)) record.userPath = true;
-        let pending;
-        try {
-          if (action.install) {
-            const installation = randomUUID();
-            const folder = path.join(root, installation);
-            mkdirSync(folder);
-            pending = { folder, identity: privateFolder(root, folder) };
-            record = { installation, binary: await install(action, folder, onStage) };
-          } else onStage?.('verifying');
-          const dir = resolved(tool, record);
-          const version = dir && await inspect(tool, path.join(dir, record.binary));
-          if (!version || (action.install && !packages[tool].endsWith('@' + version))) {
-            return failed('程序版本或命令不兼容，未启用新路径。请重新自检。');
+        const record = { dir, binary };
+        if (action.install) {
+          const { npm, node } = action;
+          const run = npmRun(node, npm);
+          if (!file(node) || !file(npm) || !acceptsNode((await invoke(node, ['--version'])).stdout, tool) ||
+              await globalPrefix(run) !== dir || JSON.stringify(globalPackages(dir, tool)) !== JSON.stringify(action.installed)) {
+            return stale();
           }
-          if (!action.install) onStage?.('restoring');
-          await writeSharedJson(saved(tool), record);
-          pending = undefined;
-          restore();
-          return { ok: true, message: names[tool] + ' ' + version + (action.install ? ' 已安装至插件目录。' : ' 路径已恢复。') };
-        } finally {
-          // Only this attempt's newly created UUID directory can be discarded.
-          if (pending) discard(root, pending);
+          onStage?.('installing');
+          await changePackages(run, action);
+          verifiedPrefix = dir;
+          record.global = true;
+        } else if (action.global) record.global = true;
+        else if (!known(tool, false).includes(dir)) record.userPath = true;
+        onStage?.('verifying');
+        let version;
+        try {
+          version = resolved(tool, record) && await inspect(tool, path.join(dir, binary));
+          if (action.install && (!verifiedPackages(action) || globalPackages(dir, tool)[0].version !== version)) version = undefined;
+        } catch (error) {
+          if (!action.updates) throw error;
+          version = undefined;
         }
+        if (!version) {
+          if (action.updates) return revertUpgrade(action, onStage);
+          return failed('程序版本或命令不兼容，未启用新路径。请重新自检。');
+        }
+        if (!action.install) onStage?.('restoring');
+        await writeSharedJson(saved(tool), record);
+        restore();
+        return { ok: true, message: names[tool] + ' ' + version + (action.install ? ' 已通过 npm 全局安装或更新。' : ' 路径已恢复。') };
       });
     } catch (error) { return failure(error); }
   }
 
-  return { restore, plan, apply };
+  return { restore, plan, apply, updates };
 }

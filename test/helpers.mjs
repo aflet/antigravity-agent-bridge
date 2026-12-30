@@ -36,6 +36,9 @@ export function scenario(t, { omitCLI = false, failCopy = false, busyIndex = fal
   const win = process.env.SystemRoot;
   const env = {
     PLUGIN_DATA: data,
+    // StdioClientTransport otherwise inherits the developer's global npm
+    // launchers even though PATH contains only the test executables.
+    APPDATA: path.join(root, 'test-appdata'),
     // Hosted runners have large third-party PowerShell module directories.
     // The CLI fixtures only use the built-in Windows PowerShell modules.
     ...(process.env.GITHUB_ACTIONS === 'true' && { PSModulePath: win + '/System32/WindowsPowerShell/v1.0/Modules' }),

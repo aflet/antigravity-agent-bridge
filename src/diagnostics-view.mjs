@@ -31,6 +31,8 @@ const help = [
 
 export function diagnosticsView({ request, openLink, chat, feedback, navigate, navigateConversation, node, badge, date }) {
   const check = byId('run-check');
+  const updates = byId('engine-updates');
+  updates.textContent = t('检查更新', 'Check updates');
   const input = byId('check-workspace');
   const conversationSelect = byId('check-conversation');
   const suggestions = byId('check-projects');
@@ -211,7 +213,8 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
               node('p', '', ai.detail), node('p', 'muted', t('将附加一次性授权编号和调用说明，授权最长有效 5 分钟。',
                 'The request includes instructions and a single-use authorization ID valid for up to 5 minutes.')));
           } else prompt.append(node('p', '', repair.detail));
-          const send = viaChat ? t('发送给 Antigravity', 'Send to Antigravity') : t('确认修复', 'Confirm repair');
+          const send = viaChat ? t('发送给 Antigravity', 'Send to Antigravity') : repair.upgrade
+            ? t('确认升级', 'Confirm upgrade') : t('确认修复', 'Confirm repair');
           actions.append(button(send, 'utility primary', () => {
             if (dismiss !== cancel || !valid() || busy) return;
             return run(viaChat ? { ai } : { repair });
@@ -275,9 +278,21 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
       const label = Object.hasOwn(labels, item.status) ? labels[item.status] : labels.warning;
       const prefix = item.rechecked ? t('已自动复查 · ', 'Rechecked automatically · ') : '';
       row.append(node('strong', '', item.title), badge(t(...label), item.status), node('p', 'muted', prefix + item.message));
+      if (item.npm?.unavailable) {
+        row.append(node('p', 'muted', t('无法查询版本，请检查 npm 全局目录和网络连接。',
+          'Version check failed. Check the npm prefix and network connection.')));
+      } else if (item.npm) {
+        row.append(node('p', 'muted', t('npm 全局目录 ', 'Global npm folder ') + item.npm.dir));
+        for (const pkg of item.npm.versions) {
+          const current = pkg.version || t('未安装', 'Not installed');
+          row.append(node('p', 'muted', pkg.name + ' · ' + current + ' · ' +
+            t('最新 ', 'Latest ') + pkg.latest + (pkg.upgrade ? t(' · 可升级', ' · Update available') : '')));
+        }
+        if (item.repair?.upgrade) showActions(row, item, workspace, valid, conversationId);
+      }
       if (item.status !== 'ok') {
         const actionable = item.status === 'error' || (item.status === 'warning' && item.id !== 'credential');
-        if (actionable) showActions(row, item, workspace, valid, conversationId);
+        if (actionable && !item.repair?.upgrade) showActions(row, item, workspace, valid, conversationId);
         showGuide(row, item, actionable);
       }
       list.append(row);
@@ -295,20 +310,21 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
   }
 
   // A new scope, panel or check invalidates all buttons from the old report.
-  async function run({ repair, ai } = {}) {
+  async function run({ repair, ai, checkUpdates } = {}) {
     if (!panel || busy) return;
     clear();
     const workspace = input.value.trim();
     const conversationId = conversationSelect.value || '';
-    const args = { panel, ...(conversationId && { conversationId }), ...(workspace && { workspace }) };
+    const args = { panel, ...(checkUpdates && { checkUpdates: true }), ...(conversationId && { conversationId }), ...(workspace && { workspace }) };
     const current = busy = version;
     const valid = () => version === current && input.value.trim() === workspace && conversationSelect.value === conversationId;
-    check.disabled = input.disabled = conversationSelect.disabled = true;
+    updates.disabled = check.disabled = input.disabled = conversationSelect.disabled = true;
     if (repair) {
       check.textContent = t('修复中…', 'Repairing…');
       progress.start(panel, repair);
     } else feedback(note, ai ? t('正在确认修复方案…', 'Confirming the repair plan…')
-      : t('正在检查本机环境…', 'Checking the local environment…'));
+      : checkUpdates ? t('正在查询当前引擎的 npm 版本…', 'Checking npm versions for this engine…')
+        : t('正在检查本机环境…', 'Checking the local environment…'));
     try {
       if (ai) await sendRepair(ai, args, valid);
       else if (repair) {
@@ -332,7 +348,7 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
           progress.stop();
         }
         busy = undefined;
-        check.disabled = input.disabled = conversationSelect.disabled = false;
+        updates.disabled = check.disabled = input.disabled = conversationSelect.disabled = false;
         if (valid()) check.textContent = t('重新检查', 'Check again');
         else if (panel) feedback(note, t('上次操作已结束，请重新检查。', 'The previous operation ended. Run the check again.'));
       }
@@ -374,13 +390,14 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
     conversations = [];
     conversationSelect.value = '';
     conversationSelect.replaceChildren(new Option(t('全局或项目目录', 'Global or project folder'), ''));
-    check.disabled = input.disabled = conversationSelect.disabled = false;
+    updates.disabled = check.disabled = input.disabled = conversationSelect.disabled = false;
     suggestions.replaceChildren();
     byId('check-help').open = false;
     guides.replaceChildren();
   }
 
   function relocalize() {
+    updates.textContent = t('检查更新', 'Check updates');
     if (progress.active) {
       check.textContent = t('修复中…', 'Repairing…');
       progress.render();
@@ -398,6 +415,7 @@ export function diagnosticsView({ request, openLink, chat, feedback, navigate, n
       guides.append(row);
     }
   });
+  updates.addEventListener('click', () => run({ checkUpdates: true }));
   check.addEventListener('click', () => run());
   input.addEventListener('input', clear);
   conversationSelect.addEventListener('change', () => {

@@ -1,6 +1,6 @@
 # Agent Bridge 安装与使用
 
-当前版本 **5.8.1**。
+当前版本 **5.9.0**。
 
 Agent Bridge 是 Google Antigravity 的第三方插件。Antigravity 负责只读分析、项目规划、设计决策和结果审查。OpenCode、DeepSeek Harness 或 Claude Code 按全局、项目或会话设置执行修改、构建、测试和文件交付。
 
@@ -37,11 +37,11 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 - Windows、Node.js 22 或更新版本，以及系统可调用的 Windows PowerShell（`powershell.exe`）。
 - 已安装并登录 Antigravity App，或已在 VS Code 安装并登录 Google Antigravity 扩展。[VS Code 扩展安装](https://antigravity.google/docs/ide/extensions/vscode/)
-- 按需配置至少一种执行引擎。使用 OpenCode 时，确保 `opencode.exe` 或 `opencode.cmd` 在 `PATH` 中，并且在目标项目中可以使用所选供应商。[OpenCode 安装](https://opencode.ai/docs/)
+- 按需配置至少一种执行引擎。使用 OpenCode 时，可运行 `npm.cmd install -g @opencode/cli`。确保 `opencode.exe` 或 `opencode.cmd` 在 `PATH` 中，并且在目标项目中可以使用所选供应商。[OpenCode 安装](https://opencode.ai/docs/)
 
-- 使用 [Claude Code](https://code.claude.com/docs/en/setup) 时，将 2.1.327 或更新版本的 CLI 和 [Claude ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp) 加入 PATH。可运行 `npm.cmd install -g @agentclientprotocol/claude-agent-acp@0.118.1`。用 `where.exe claude-agent-acp`、`claude --version` 和 `claude auth status` 核对安装和登录。
+- 使用 [Claude Code](https://code.claude.com/docs/en/setup) 时，将 2.1.327 或更新版本的 CLI 和 [Claude ACP 适配器](https://github.com/agentclientprotocol/claude-agent-acp) 加入 PATH。可运行 `npm.cmd install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp`。用 `where.exe claude-agent-acp`、`claude --version` 和 `claude auth status` 核对安装和登录。
 
-- 使用 DeepSeek Harness 时，安装支持 ACP 的官方 CLI。已验证的 `@deepseek-ai/dsh@0.3.0-rc.2` 要求 Node.js `^24.22.3 || >=26.13.1`，可用 `npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.2` 安装，运行 `dsh.cmd --version` 检查。
+- 使用 DeepSeek Harness 时，安装支持 ACP 的官方 CLI。已验证的 `@deepseek-ai/dsh@0.3.0-rc.5` 要求 Node.js `^24.22.3 || >=26.13.1`，可用 `npm.cmd install -g @deepseek-ai/dsh` 安装，运行 `dsh.cmd --version` 检查。
 
 **升级到 5.0** 后，三款引擎统一使用[官方 ACP SDK](https://github.com/agentclientprotocol/typescript-sdk) 传递任务、接收进度和停止执行。OpenCode 使用 `opencode acp`，Harness 使用 `dsh --profile acp`，Claude Code 使用 `claude-agent-acp`。只需配置你选用的引擎。旧设置和历史记录保留，旧任务重试也会走 ACP。插件不会退回旧命令或自动改用其他引擎。
 
@@ -53,7 +53,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 **从 v5.3.0 或更早版本升级时，请手动安装一次。** GitHub 仓库已改名，旧版更新程序只接受原仓库地址。v5.3.1 起可从新地址联网更新。
 
-首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.8.1.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.8.1**。原有配置和任务记录继续使用。
+首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.9.0.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.8.1**。原有配置和任务记录继续使用。
 
 ### 联网更新
 
@@ -269,6 +269,12 @@ Harness 自检通过 `dsh --version` 和 `--profile acp --dump-config` 区分 CL
 
 OpenCode 自检通过 `opencode --version` 、`opencode acp --help` 和 `opencode models` 查询本机信息，不发送推理任务。如果版本查询超时，或模型查询超时、返回空列表、缺少所选模型或推理等级，插件会在原目录对相应查询自动复查一次，并标明「已自动复查」。复查仍有问题时保留提示。模型出现在列表中仅表示 CLI 能列出它。实际调用还取决于目标项目配置、供应商权限和网络状态。
 
+### 如何升级执行器
+
+在「环境自检」选定全局、项目或会话范围，点击「检查更新」。面板按该范围的当前引擎查询 npm 的 latest 版本，显示全局目录、已安装版本和可用版本。Claude Code 和 ACP 适配器分别显示。普通自检不会查询 npm 版本。
+
+先结束正在使用该引擎的任务。点「升级」核对包名、版本和全局目录，再点「确认升级」。只有存在更新的包会升级，其他使用同一套命令的程序也会使用新版。升级需在面板中确认，不能交给会话代为升级。操作结束后自动复检。
+
 ### 自检失败时如何修复
 
 先看异常项下的「解决步骤」。自检只生成建议，实际安装或恢复路径需要点击对应按钮，核对变更范围后再点「确认修复」。选择「取消」会返回原结果。修复方案在当前面板保留五分钟，改换项目或引擎后要重新检查。
@@ -278,13 +284,13 @@ OpenCode 自检通过 `opencode --version` 、`opencode acp --help` 和 `opencod
 | 现象 | 处理方法 |
 | --- | --- |
 | 找不到 PowerShell 或 CLI | 优先使用「恢复路径」找回已安装的可用程序。只调整 Agent Bridge 和它启动的子进程，系统 PATH 保持原样。 |
-| 找不到可用的执行引擎 | 有兼容的 Node.js 和 npm 时，可确认安装插件专用的 OpenCode 2.5.1 或 DeepSeek Harness 0.3.0-rc.2。首次下载可能需要几分钟。使用 [OpenCode 官方 CLI](https://opencode.ai/terminal) 或 [Harness 官方 CLI](https://github.com/deepseek-ai/deepseek-harness)，不会替换全局安装。 |
+| 找不到可用的执行引擎 | 确认后在 npm 全局目录安装缺失的 CLI 或重建命令入口。支持 OpenCode、DeepSeek Harness 和 Claude Code（含 ACP 适配器）。用 `npm.cmd prefix -g` 查看全局目录。 |
 | 下载失败、磁盘已满或没有写入权限 | 检查网络、代理、磁盘空间与插件数据目录权限。处理好原因后再重试。未完成的安装不会设为有效路径。 |
 | 模型、执行等级或供应商不可用 | 点击「刷新并选择模型」核对本次检查范围的选择。展开配置帮助可查看供应商与 Harness 账号配置说明。请在相应客户端或本机环境中设置凭据。 |
 | 工作目录或产物目录不可用 | 校对绝对路径，选择有权限的目录。插件不自动变更文件权限或迁移项目。 |
 | 插件文件缺失、版本不一致 | 先等正在运行的任务结束，按安装说明用完整包重新安装，保留插件数据目录。 |
 
-本地修复结束会复检一次。即使安装步骤成功，也要以对应项目的复检状态为准。若另一个窗口还在用旧路径，请在该窗口重新自检或重载。修复记录和插件专用工具保存在插件数据目录的 `repair` 子目录。自检与本地修复不提交模型任务，也不自动重试之前失败的工作。
+本地修复结束会复检一次。即使安装步骤成功，也要以对应项目的复检状态为准。若另一个窗口还在用旧路径，请在该窗口重新自检或重载。插件数据目录的 `repair` 子目录只记录路径。升级后会跳过旧版专用安装，保留原文件、模型、项目和会话设置。自检与本地修复不提交模型任务，也不自动重试之前失败的工作。
 
 **AI 修复**可选。点开后先预览脱敏说明和授权范围。确认「发送给 Antigravity」后，当前会话会收到问题类型和处理约束，这一步会消耗 Antigravity 的模型用量。请求不包含密钥、目录路径、原始日志和项目内容，也不会交给 OpenCode 或 Harness。
 
@@ -375,6 +381,7 @@ agy plugin validate . --strict
 
 ## 版本记录
 
+- **5.9.0** 三个执行器优先使用 npm 全局安装。环境自检可修复命令入口、检查更新并在确认后升级。
 - **5.8.1** 三个执行器按模型核对推理等级。Harness 可识别 XHigh。执行前会提示不兼容的选择，启动时再次核对。
 - **5.8.0** 拆分设置、会话列表、预设、任务历史和执行卡片。切换视图时独立管理刷新和请求，保留原有布局、操作方式和权限设置。
 - **5.7.0** 服务端将配置管理和任务管理从 MCP 工具注册代码中拆出。权限策略、配置格式和操作方式保持不变，升级后无需重新配置。

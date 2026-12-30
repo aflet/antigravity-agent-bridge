@@ -4,7 +4,7 @@ import { repairController } from '../src/repair-controller.mjs';
 
 function fixture() {
   const state = { time: 0, engine: 'dsh', checks: 0, applied: 0, invalidated: 0, failed: true };
-  const plan = { kind: 'install', label: '安装', detail: '仅安装到插件目录', internal: 'private' };
+  const plan = { kind: 'install', label: '安装', detail: '修复 npm 全局目录', internal: 'private' };
   const tools = {
     plan: async () => plan,
     async apply(value) {
@@ -153,4 +153,42 @@ test('依赖项异常时优先处理根因，不能安装时保留手动处理�
   assert.ok(result.checks.every((row) => !row.repair));
   f.tools.plan = () => { throw new Error('private'); };
   assert.match((await f.check('a')).checks[0].guide, /手动/);
+});
+
+test('普通自检不联网，升级须本地确认，令牌不能跨范围、授权给模型或重复使用', async () => {
+  const f = fixture();
+  f.state.failed = false;
+  let queries = 0;
+  const plan = { kind: 'upgrade', label: '升级', detail: '本机全局升级' };
+  f.tools.updates = async engine => {
+    assert.equal(engine, 'dsh');
+    queries++;
+    return { dir: 'npm', versions: [{ name: '@deepseek-ai/dsh', version: '0.3.0', latest: '0.4.0' }], plan };
+  };
+  f.tools.apply = async value => {
+    assert.equal(value, plan);
+    f.state.applied++;
+    return { ok: true, message: '完成。' };
+  };
+  const check = async () => (await f.check('a', undefined, '', true)).checks[0];
+  await f.check('a');
+  assert.equal(queries, 0);
+  const offer = await check();
+  assert.equal(offer.repair.upgrade, true);
+  assert.equal(offer.aiRepair, undefined);
+  assert.throws(() => f.prepare({ panel: 'a', token: offer.repair.token, confirm: true }), /失效/);
+  const change = { panel: 'a', token: offer.repair.token, confirm: true };
+  f.state.engine = 'claude';
+  await assert.rejects(f.repair(change), /改变/);
+  f.state.engine = 'dsh';
+  change.token = (await check()).repair.token;
+  assert.equal(f.state.applied, 0);
+  assert.equal((await f.repair(change)).ok, true);
+  await assert.rejects(f.repair(change), /失效/);
+  assert.equal(f.state.applied, 1);
+  assert.equal(queries, 2);
+  f.tools.updates = async () => { throw new Error('private'); };
+  const offline = await check();
+  assert.deepEqual(offline.npm, { unavailable: true });
+  assert.equal(offline.repair, undefined);
 });

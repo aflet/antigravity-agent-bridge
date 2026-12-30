@@ -66,9 +66,9 @@ Use Windows with PowerShell, Git, Node.js 22 or newer and npm. Sign in to Antigr
 
 | Engine | Requirements |
 | --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/setup) | Install CLI 2.1.327+ and the [ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) with `npm.cmd install -g @agentclientprotocol/claude-agent-acp@0.118.1`. Check `where.exe claude-agent-acp` and `claude auth status`. |
+| [Claude Code](https://code.claude.com/docs/en/setup) | Install CLI 2.1.327+ and the [ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp) with `npm.cmd install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp`. Check `where.exe claude-agent-acp` and `claude auth status`. |
 | [OpenCode](https://opencode.ai/docs/) (default) | A configured provider and CLI with `opencode acp` support. |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md) | For the tested CLI, install Node.js `^24.22.3 \|\| >=26.13.1` and run `npm.cmd install -g @deepseek-ai/dsh@0.3.0-rc.2`. Check `dsh --profile acp --dump-config` locally. Migrate provider settings from a separate headless profile if needed. Keep configuration dumps private. Its default API route uses `DEEPSEEK_API_KEY` and ignores desktop sign-ins. |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md) | For the tested CLI, install Node.js `^24.22.3 \|\| >=26.13.1` and run `npm.cmd install -g @deepseek-ai/dsh`. Check `dsh --profile acp --dump-config` locally. Migrate provider settings from a separate headless profile if needed. Keep configuration dumps private. Its default API route uses `DEEPSEEK_API_KEY` and ignores desktop sign-ins. |
 
 Run in PowerShell from the directory where you want to clone the repository.
 
@@ -121,7 +121,9 @@ The panel shows the current repair step and elapsed time. The first download may
 
 [View the confirmation panel for a simulated missing Harness command](docs/environment-repair.png)
 
-If necessary, Agent Bridge can install a private copy of [OpenCode CLI](https://opencode.ai/terminal) 2.5.1 or [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 0.3.0-rc.2 using npm. Local tools and path selections live in the plugin data directory under `repair`. The system PATH, global npm installations, model choices and project files stay unchanged. For Node.js upgrades, account setup or reinstalling a damaged plugin, follow the instructions in the panel. If the panel cannot start, check the runtime requirements above and reinstall the full package.
+Agent Bridge prefers global npm installations and skips old plugin-only copies without deleting them. After confirmation it can restore command paths, install missing packages or rebuild missing launchers in the directory shown by `npm.cmd prefix -g`. Engine, model and project preferences stay in place.
+
+In **Environment check**, select a scope and click **Check updates** to compare the current engine with npm's latest release. The panel lists Claude Code and its ACP adapter separately. Finish active tasks and review the proposed versions before clicking **Confirm upgrade**. Updates apply to all tools using that global npm directory. A normal check does not query the registry.
 
 When the credential service is explicitly disabled in the official Harness ACP profile, Agent Bridge checks for `DEEPSEEK_API_KEY` in the launch environment, the selected project's `.env` and the Harness home `.env`, in that order. For pi-ai providers such as Magpie, the check uses the active provider's explicit `apiKeyEnv` setting. A blank value masks later entries. A global check skips the project file. A known missing key stops the task before any prompt is sent. When Agent Bridge detects the Harness credential service, it shows an informational note outside the pass count. Unknown credential sources still show a review notice. Neither case blocks execution or offers credential repair. The check makes no inference request and cannot validate a key or an account balance.
 

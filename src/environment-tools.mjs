@@ -118,12 +118,12 @@ export function registerEnvironmentTools(server, {
   const checkScope = { panel: ticketSchema, workspace: z.string().trim().min(1).optional(), conversationId: checkConversationSchema };
   registerAppTool(server, 'opencode_self_check', {
     description: 'Check the engine, local environment and project folders without submitting a model task.',
-    inputSchema: checkScope,
-    annotations: { destructiveHint: false, openWorldHint: false },
+    inputSchema: { ...checkScope, checkUpdates: z.boolean().optional() },
+    annotations: { destructiveHint: false, openWorldHint: true },
     _meta: appOnly,
-  }, handle(async ({ panel, workspace, conversationId }) => {
+  }, handle(async ({ panel, workspace, conversationId, checkUpdates }) => {
     requirePanel(panel);
-    const report = await environment.check(panel, workspace, conversationId);
+    const report = await environment.check(panel, workspace, conversationId, checkUpdates);
     return respond('环境自检', { structuredContent: uiLanguage() === 'en' ? englishReport(report) : report });
   }));
 

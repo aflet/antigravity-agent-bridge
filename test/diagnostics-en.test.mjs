@@ -85,8 +85,8 @@ test('Local and AI repair descriptions agree, leaving approvals, preview and lin
   for (const [label, detail, expected] of [
     ['恢复 Windows PowerShell 路径', '找到 Windows PowerShell 5.1（' + workspace +
       '\\powershell.exe）。仅为本插件和子进程恢复路径，不修改系统 PATH。', 'Restore Windows PowerShell path'],
-    ['安装 DeepSeek Harness CLI', '通过 npm 从官方仓库下载 @deepseek-ai/dsh@0.3.0-rc.2 及依赖，安装到插件数据目录 ' + workspace +
-      '。首次下载可能需要数分钟。仅供本插件使用，保留现有安装和配置，不修改系统 PATH。', 'Install DeepSeek Harness CLI'],
+    ['修复 DeepSeek Harness（npm 全局）', '在 npm 全局目录 ' + workspace +
+      ' 中安装或修复 @deepseek-ai/dsh@latest。使用此目录的其他程序也会受影响。请先结束相关任务。保留设置，不修改系统 PATH。', 'Repair DeepSeek Harness (global npm)'],
   ]) {
     const issue = failure('cli', 'dsh --version 运行超时。', {
       title: 'DeepSeek Harness CLI', guide: '未找到 npm，请安装含 npm 的 Node.js 后复检。 解决步骤',
@@ -130,7 +130,7 @@ test('English errors cover prerequisite, project scope, CLI and catalog failures
 });
 
 test('English repair outcomes distinguish a successful change from a failed recheck', () => {
-  assert.match(englishRepairMessage('DeepSeek Harness 0.3.0-rc.2 已安装至插件目录。 该项复检未通过，请查看解决步骤。'), /installed.*failed/);
+  assert.match(englishRepairMessage('DeepSeek Harness 0.3.0-rc.2 已通过 npm 全局安装或更新。 该项复检未通过，请查看解决步骤。'), /installed.*failed/);
   assert.match(englishRepairMessage('Windows PowerShell 5.1 路径已恢复。 该项复检已通过。'), /Restored.*passed/);
   assert.match(englishRepairMessage('没有足够权限，请检查插件数据目录及程序的读写权限。 无法完成复检，请重新运行自检。'), /Permission denied.*Recheck failed/);
   assert.match(englishRepairMessage('修复超时，请检查网络连接或程序响应后重试。 当前范围已改变，请重新检查。'), /timed out.*scope changed/);

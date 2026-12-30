@@ -6,6 +6,7 @@ const stages = {
   preparing: ['正在准备本地修复…', 'Preparing the local repair…'],
   installing: ['正在通过 npm 下载并安装程序和依赖…', 'Downloading and installing the CLI and dependencies with npm…'],
   verifying: ['正在验证程序版本和可用性…', 'Checking the CLI version and compatibility…'],
+  rollback: ['正在恢复升级前的版本…', 'Restoring the previous versions…'],
   restoring: ['正在恢复插件使用的程序路径…', 'Restoring the program path for this plugin…'],
   rechecking: ['正在自动复检本机环境…', 'Rechecking the local environment…'],
   idle: ['正在等待修复结果…', 'Waiting for the repair result…'],

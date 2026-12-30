@@ -4198,3 +4198,41 @@ test('窗口切换丢弃旧读取结果，缺失或冲突的会话编号保持�
   assert.match(wrong.element('conversation-note').textContent, /编号不匹配/);
   await wrong.teardown();
 });
+test('执行器升级分别展示 CLI 和适配器，仅确认后发出一次请求', async () => {
+  const requests = [];
+  const ui = card((name, args) => {
+    if (name === 'opencode_project') return { projects: [] };
+    if (name === 'opencode_self_check') {
+      assert.equal(args.checkUpdates, true);
+      return { engine: 'claude', checkedAt: Date.now(), checks: [{
+        id: 'cli', title: 'Claude Code CLI', status: 'ok', message: 'CLI',
+        npm: { dir: 'global-folder', versions: [
+          { name: '@anthropic-ai/claude-code', version: '2.1.358', latest: '2.1.358' },
+          { name: '@agentclientprotocol/claude-agent-acp', version: '0.118.1', latest: '0.120.1', upgrade: true },
+        ] },
+        repair: { token: 'local-id', label: '升级 Claude Code', detail: '更新适配器', upgrade: true },
+      }] };
+    }
+    if (name === 'opencode_repair') {
+      requests.push(args);
+      return { ok: true, report: { checkedAt: Date.now(), checks: [] } };
+    }
+    return panelData(name);
+  });
+  await ui.open(panelResult);
+  await ui.click('nav-diagnostics');
+  await ui.click('engine-updates');
+  const list = ui.element('check-list');
+  for (const text of ['global-folder', '2.1.358', '0.118.1', '0.120.1', '可升级']) assert.ok(textOf(list).includes(text));
+  control(list, '升级 Claude Code')();
+  control(list, '取消')();
+  assert.equal(requests.length, 0);
+  control(list, '升级 Claude Code')();
+  const confirm = control(list, '确认升级');
+  await confirm();
+  await confirm();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].token, 'local-id');
+  assert.equal(requests[0].confirm, true);
+  assert.equal(requests[0].checkUpdates, undefined);
+});
