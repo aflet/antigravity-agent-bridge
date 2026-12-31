@@ -41,9 +41,10 @@ export function resultLines({ engine, status, summary, problem, cleanupWarning, 
     const details = document.createElement('details');
     details.className = 'check-output';
     const summaryNode = document.createElement('summary');
-    const exitCode = Number.isInteger(check.exitCode) ? check.exitCode : projectVerification.exitCode ?? 0;
+    const exitCode = Number.isInteger(check.exitCode) ? check.exitCode
+      : Number.isInteger(projectVerification.exitCode) ? projectVerification.exitCode : undefined;
     summaryNode.textContent = t('报错详情 · ', 'Error details · ') + (check.label ?? t('项目检查', 'Project check')) +
-      t('（退出码 ' + exitCode + '）', ' (exit code ' + exitCode + ')');
+      (exitCode === undefined ? t('（无退出码）', ' (no exit code)') : t('（退出码 ' + exitCode + '）', ' (exit code ' + exitCode + ')'));
     const body = document.createElement('pre');
     body.className = 'check-output-body';
     body.textContent = check.output;

@@ -162,6 +162,10 @@ async function run(job) {
           outcome.status = 'failed';
           outcome.failurePhase = 'checks';
           outcome.problem = verification.message;
+        } else if (verification.status !== 'passed') {
+          outcome.status = 'unknown';
+          outcome.failurePhase = 'checks';
+          outcome.problem = verification.message;
         }
       }
       if (response.permissionProblem && ['failed', 'unknown'].includes(outcome.status)) {

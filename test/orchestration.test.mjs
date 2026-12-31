@@ -153,9 +153,49 @@ test('停止计划检查会结束本机命令并回传已停止', windows, async
   assert.equal(current.verifying, true);
   assert.equal(current.canStop, true);
   await a.stop(id);
-  const result = (await a.call('await_result', { ticket: id })).structuredContent;
+  const outcome = await a.call('await_result', { ticket: id });
+  const result = outcome.structuredContent;
   assert.equal(result.status, 'stopped');
+  assert.equal(result.failurePhase, 'checks');
+  assert.match(outcome.content[0].text, /计划检查已停止/);
+  assert.doesNotMatch(outcome.content[0].text, /仅计划检查失败/);
   assert.equal(fs.existsSync(s.file(id, 'temp')), false);
+});
+
+test('首次计划检查未核实不标记执行完成，允许编辑后仅重跑检查', windows, async (t) => {
+  const s = scenario(t);
+  const a = await s.start();
+  await a.settings({ enabled: true });
+  const passing = path.join(s.workspace, 'pass-unverified.cjs');
+  fs.writeFileSync(passing, 'process.exit(0);\n');
+  const receipt = await a.call('execute_plan', {
+    workspace: s.workspace, requestId: 'first-unverified',
+    plan: { goal: '更新配置', steps: ['实施原方案'], managedChecks: [
+      { name: '慢检查', command: "Write-Output 'still running'; Start-Sleep -Seconds 5", timeoutSeconds: 1 },
+    ] },
+  });
+  const id = ticket(receipt);
+  const outcome = await a.call('await_result', { ticket: id });
+  const result = outcome.structuredContent;
+  assert.equal(result.status, 'unknown');
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.failurePhase, 'checks');
+  assert.equal(result.projectVerification.status, 'unverified');
+  assert.equal(result.problem, result.projectVerification.message);
+  assert.match(result.projectVerification.checks[0].message, /超时/);
+  assert.match(outcome.content[0].text, /仅计划检查未核实/);
+  assert.match(outcome.content[0].text, /检查报错摘要 · 慢检查（无退出码）/);
+  assert.doesNotMatch(outcome.content[0].text, /仅计划检查失败/);
+  const state = await a.status(id);
+  assert.equal(state.status, 'unknown');
+  assert.equal(state.failurePhase, 'checks');
+  assert.equal(state.canRerunChecks, true);
+  const passCommand = "& '" + process.execPath.replaceAll("'", "''") + "' '" + passing.replaceAll("'", "''") + "'";
+  const rerun = await a.call('job_rerun_checks', { ticket: id, checks: [{ name: '慢检查', command: passCommand, timeoutSeconds: 30 }] });
+  assert.ok(!rerun.isError, rerun.content?.[0]?.text);
+  const done = await a.until(id, 'done');
+  assert.equal(done.projectVerification.status, 'passed');
+  assert.equal(done.failurePhase, undefined);
 });
 
 test('交接立即返回会话卡，后台订阅独立等候且只执行一次', windows, async (t) => {

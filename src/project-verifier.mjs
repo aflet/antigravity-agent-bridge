@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { mergeCheckEnv } from './check-command.mjs';
 import { toolExitCode } from './progress.mjs';
@@ -10,7 +10,13 @@ const maxFiles = 24;
 const maxBytes = 64 * 1024 * 1024;
 const marker = '[VERIFY] ';
 const shellTools = new Set(['shell', 'bash', 'powershell']);
-const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+const windowsDirectory = () => process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+const taskkill = path.join(windowsDirectory(), 'System32', 'taskkill.exe');
+
+export function windowsPowerShellPath() {
+  const candidate = path.join(windowsDirectory(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return process.platform === 'win32' && existsSync(candidate) ? candidate : 'powershell.exe';
+}
 
 function readReceipt(output) {
   const lines = output.split(/\r?\n/).filter((line) => line.startsWith(marker));
@@ -280,7 +286,7 @@ function launchVerifier(job, files, cancel) {
     OPENCODE_TASK_TEMP: job.scratch, OPENCODE_VERIFY_ARTIFACTS: JSON.stringify(files),
     OPENCODE_VERIFY_OUTPUT_DIRECTORY: job.outputDirectory,
   });
-  const child = spawn('powershell.exe', [
+  const child = spawn(windowsPowerShellPath(), [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(code, 'utf16le').toString('base64'),
   ], {
     cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env,

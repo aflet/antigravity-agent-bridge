@@ -4496,6 +4496,40 @@ test('仅检查失败卡片展示折叠报错，编辑重跑保留草稿并校�
   await ui.teardown();
 });
 
+test('无退出码的检查报错详情不显示退出码 0，未核实状态可编辑重跑检查', async () => {
+  for (const [language, title, summary] of [
+    ['zh-CN', '执行完成 · 检查未确认', '报错详情 · 构建（无退出码）'],
+    ['en', 'Completed · Checks unverified', 'Error details · 构建 (no exit code)'],
+  ]) {
+    const state = {
+      ticket: 'job', status: 'unknown', failurePhase: 'checks', engine: 'opencode', language,
+      reviewOwner: 'antigravity', exitCode: 0, problem: '部分计划检查未核实。',
+      projectVerification: {
+        status: 'unverified', message: '部分计划检查未核实。', checks: [
+          { index: 1, label: '构建', status: 'unverified', message: '项目验收超时，已请求结束命令。',
+            output: 'spawn powershell.exe ENOENT' },
+        ],
+      },
+      managedChecks: [{ name: '构建', command: 'npm.cmd run build', timeoutSeconds: 120 }],
+      canRerunChecks: true,
+    };
+    const ui = card((name) => {
+      assert.equal(name, 'opencode_job_status');
+      return state;
+    });
+    await ui.open();
+    assert.equal(ui.element('last').textContent, title);
+    const details = findClassIn(ui.element('run-result'), 'check-output');
+    assert.ok(details);
+    assert.ok(textOf(details).includes(summary), textOf(details));
+    assert.doesNotMatch(textOf(details), /退出码 0|exit code 0/);
+    assert.equal(ui.element('rerun-checks').hidden, false);
+    await ui.click('rerun-checks');
+    assert.equal(ui.element('check-rerun-panel').hidden, false);
+    await ui.teardown();
+  }
+});
+
 test('通过后的多项检查可切换保存并刷新默认标记', async () => {
   const saveCalls = [];
   const list = [

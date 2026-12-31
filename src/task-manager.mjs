@@ -36,6 +36,7 @@ export function isChecksOnlyFailure(job, state) {
   if (state.failurePhase === 'checks') return true;
   if (state.exitCode !== 0) return false;
   if (state.status === 'failed' && state.projectVerification?.status === 'failed') return true;
+  if (state.status === 'unknown' && state.projectVerification?.status === 'unverified') return true;
   if (state.status === 'stopped' && state.projectVerification?.status === 'unverified' &&
       /计划检查已停止/.test(state.projectVerification.message ?? '')) return true;
   return false;

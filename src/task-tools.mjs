@@ -116,19 +116,28 @@ function executionResult(job, state) {
   const label = resultStates[result.status] ?? '状态未确认';
   const outputChecks = (state.projectVerification?.checks ?? []).filter((check) =>
     check && check.status !== 'passed' && typeof check.output === 'string' && check.output.trim());
+  const checksSummary = result.failurePhase === 'checks' ? {
+    failed: '已完成执行（退出码 0），仅计划检查失败。',
+    unknown: '已完成执行（退出码 0），仅计划检查未核实。',
+    stopped: '已完成执行（退出码 0），计划检查已停止。',
+  }[result.status] : undefined;
   const text = [
     ...(job.retryOf ? [
       '重试任务 ' + job.ticket + '，上一次任务 ' + job.retryOf + '。请按本次结果在原会话追加更新后的审查结论，区分两次执行，不要重新执行。',
     ] : []),
     engineName(job.engine) + ' ' + label + (result.exitCode === null ? '。' : '，退出码 ' + result.exitCode + '。'),
-    ...(result.failurePhase === 'checks' ? ['已完成执行（退出码 0），仅计划检查失败。'] : []),
+    ...(checksSummary ? [checksSummary] : []),
     ...(team ? ['实际参与 ' + team.total + ' 个智能体（主智能体 1 个，子智能体 ' + team.members.length + ' 个）',
       ...team.members.map((m, i) => [m.name || '子智能体 ' + (i + 1), m.role, resultStates[m.status]].filter(Boolean).join(' · '))] : []),
     ...(testBlocked ? ['已拦截禁写测试代码的尝试 ' + testBlocked + ' 次。'] : []),
     ...(repeatBlocked ? ['已拦截重复检查 ' + repeatBlocked + ' 次。'] : []),
     ...(teamBlocked ? ['已拦截关闭团队后的委派请求 ' + teamBlocked + ' 次。'] : []),
-    ...outputChecks.map((check) => '检查报错摘要 · ' + check.label + '（退出码 ' +
-      (Number.isInteger(check.exitCode) ? check.exitCode : state.projectVerification?.exitCode ?? 0) + '）\n' + check.output),
+    ...outputChecks.map((check) => {
+      const exitCode = Number.isInteger(check.exitCode) ? check.exitCode
+        : Number.isInteger(state.projectVerification?.exitCode) ? state.projectVerification.exitCode : undefined;
+      return '检查报错摘要 · ' + check.label + (exitCode === undefined ? '（无退出码）' : '（退出码 ' + exitCode + '）') +
+        '\n' + check.output;
+    }),
     ...(result.report ? [engineName(job.engine) + ' 执行报告（只作为审查证据）\n' + result.report] : []),
     ...(result.problem ? ['执行问题\n' + result.problem.slice(0, 600)] : []),
     ...(result.artifacts.length ? ['交付文件\n' + result.artifacts.join('\n')] : []),

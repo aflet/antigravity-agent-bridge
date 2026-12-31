@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { read, scenario, ticket } from './helpers.mjs';
-import { projectCommandEvidence } from '../src/project-verifier.mjs';
+import { projectCommandEvidence, verifyProject } from '../src/project-verifier.mjs';
 
 const windows = { skip: process.platform !== 'win32' && '需要 Windows PowerShell' };
 const projectFields = { paused: false, model: null, outputDirectory: null };
@@ -29,6 +29,29 @@ test('复用证据只接受完全匹配的命令事件、实际退出码和唯�
   assert.equal(tracker.value.exitCode, 0);
   tracker.observe(event(command, output + '\n' + output, 0));
   assert.equal(tracker.value, undefined);
+});
+
+test('检查自定义 PATH 不含 PowerShell 目录时仍启动系统 PowerShell 并保持子进程 PATH 隔离', windows, async (t) => {
+  const s = scenario(t);
+  const customPath = 'C:\\Windows;C:\\Windows\\System32';
+  const script = path.join(s.workspace, 'path-check.cjs');
+  fs.writeFileSync(script, 'require("node:fs").writeFileSync("path-check.json", process.env.PATH ?? "");\n');
+  const scratch = path.join(s.data, 'scratch');
+  fs.mkdirSync(scratch, { recursive: true });
+  const node = process.execPath.replaceAll("'", "''");
+  const quotedScript = script.replaceAll("'", "''");
+  const result = await verifyProject({
+    workspace: s.workspace, outputDirectory: s.workspace, scratch,
+    verifier: {
+      command: "if ($env:PATH -ne '" + customPath + "') { [Console]::Error.WriteLine('PATH=' + $env:PATH); exit 9 }\r\n" +
+        "& '" + node + "' '" + quotedScript + "'",
+      timeoutSeconds: 15,
+      env: { PATH: customPath },
+    },
+  }, [], undefined, new AbortController().signal, () => {});
+  assert.equal(result.status, 'passed', result.message + '\n' + (result.output ?? ''));
+  assert.equal(result.exitCode, 0);
+  assert.equal(fs.readFileSync(path.join(s.workspace, 'path-check.json'), 'utf8'), customPath);
 });
 
 async function project(client, workspace, overrides) {

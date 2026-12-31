@@ -82,6 +82,7 @@ test('清理 ANSI 与 CLIXML 输出并提取失败摘要，通过检查不泄漏
   assert.equal(isChecksOnlyFailure({}, { status: 'failed', exitCode: 0, projectVerification: { status: 'failed' } }), true);
   assert.equal(isChecksOnlyFailure({}, { status: 'failed', exitCode: 0, failurePhase: 'checks' }), true);
   assert.equal(isChecksOnlyFailure({}, { status: 'failed', exitCode: 1, projectVerification: { status: 'failed' } }), false);
+  assert.equal(isChecksOnlyFailure({}, { status: 'unknown', exitCode: 0, projectVerification: { status: 'unverified' } }), true);
 });
 
 test('计划检查注入 env 与 directory，通过后可保存为默认检查并复用', windows, async (t) => {
