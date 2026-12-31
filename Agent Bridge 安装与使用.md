@@ -1,6 +1,6 @@
 # Agent Bridge 安装与使用
 
-当前版本 **5.11.1**。
+当前版本 **5.11.2**。
 
 Agent Bridge 是 Google Antigravity 的第三方插件。Antigravity 负责只读分析、项目规划、设计决策和结果审查。OpenCode、DeepSeek Harness 或 Claude Code 按全局、项目或会话设置执行修改、构建、测试和文件交付。
 
@@ -54,7 +54,7 @@ Antigravity 在方案中明确必要的编译、测试、目标配置和工作�
 
 **从 v5.3.0 或更早版本升级时，请手动安装一次。** GitHub 仓库已改名，旧版更新程序只接受原仓库地址。v5.3.1 起可从新地址联网更新。
 
-首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.11.1.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.11.1**。原有配置和任务记录继续使用。
+首次安装或手动升级时，请从 [GitHub Releases](https://github.com/aflet/antigravity-agent-bridge/releases/latest) 下载 `Agent-Bridge-5.11.2.zip`。GitHub 自动生成的 Source code 压缩包只含源码，需自行构建。等任务结束后解压安装包，打开其中的 `opencode-executor` 文件夹，确认 `plugin.json`、`mcp_config.json` 和 `bundle/` 位于该目录。安装并重载后，设置页标题旁应显示 **v5.11.2**。原有配置和任务记录继续使用。
 
 ### 联网更新
 
@@ -390,6 +390,7 @@ agy plugin validate . --strict
 
 ## 版本记录
 
+- **5.11.2** 修复重跑计划检查的状态恢复竞态：在 Windows 上进程结束后重新读取结果再恢复、避免同毫秒完成时间被误判为已完成、以及进度文件瞬时不可读时不再错误回滚为旧失败结果，并兼容旧格式重跑标记。包含 5.11.1 的 Windows PowerShell 绝对路径与首次检查未核实状态修正。
 - **5.11.1** 使用系统绝对路径启动 Windows PowerShell，自定义检查 PATH 不再导致检查无法启动且保持子进程 PATH 隔离。首次计划检查未核实不再误标绿色完成，改为状态未确认并允许卡片编辑后仅重跑检查。无真实退出码的检查报错详情不再误显示「退出码 0」，改为显示「无退出码」。补齐回归测试与中英文文案。
 - **5.11.0** 确认卡新增「本次放行工作区操作」，仅限本次任务自动放行工作区常规命令和文件修改；运行中权限卡可一键允许本次任务工作区命令、工作区文件修改和外部非敏感目录读取，不写入项目规则且任务结束后失效。修复工作区子目录 cwd/workdir 白名单与自动放行。智能授权新增 Bash 工作区内纯只读命令探测。高危命令、越界路径、沙箱提权、禁写测试代码和项目阻止规则继续拦截。补齐单元、集成、卡片与窄屏布局回归测试。
 - **5.10.0** 仅计划检查失败的任务可在卡片中编辑并仅重跑检查，无需调用模型；重跑通过后可一键设为本项目默认验收命令并保留修改。超时、未确认或停止后可再次重跑。重跑保留原产物清单，保存前复验检查命令与目录安全。仅 Antigravity 审查且未创建重试任务的任务可重跑。修正 cmd set 安全检查误报，混合 CLIXML 输出保留全部有效 stderr 信息。

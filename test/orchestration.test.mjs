@@ -171,7 +171,7 @@ test('首次计划检查未核实不标记执行完成，允许编辑后仅重�
   const receipt = await a.call('execute_plan', {
     workspace: s.workspace, requestId: 'first-unverified',
     plan: { goal: '更新配置', steps: ['实施原方案'], managedChecks: [
-      { name: '慢检查', command: "Write-Output 'still running'; Start-Sleep -Seconds 5", timeoutSeconds: 1 },
+      { name: '慢检查', command: "Write-Output 'still running'; Start-Sleep -Seconds 15", timeoutSeconds: 3 },
     ] },
   });
   const id = ticket(receipt);

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { readJson, writeJson } from '../src/jobs.mjs';
+import { processIsRunning, readJson, writeJson } from '../src/jobs.mjs';
 import { createTaskManager } from '../src/task-manager.mjs';
 import { handoffPlan, jobTicket, retryTicket } from '../src/task-records.mjs';
 import { scenario } from './helpers.mjs';
@@ -124,4 +125,116 @@ test('legacy plans exclude launcher guidance from the displayed handoff', t => {
   const job = manager.loadJob(ticket);
   writeFileSync(job.planFile, task.plan + '\n\n## 独立产物的默认保存位置\n\n    ' + job.outputDirectory + '\n...');
   assert.equal(handoffPlan({ ...job, plan: undefined }), task.plan);
+});
+
+function rerunJob(t, previousResult, marker, progress, existing = previousResult) {
+  const { options, task, ticket } = fixture(t);
+  const manager = createTaskManager(options);
+  manager.createJob(ticket, task);
+  const job = manager.loadJob(ticket);
+  writeJson(job.result, existing);
+  writeJson(path.join(job.directory, 'rerun-checks.json'), marker);
+  if (progress !== undefined) writeJson(job.progress, progress);
+  return { manager, job, markerPath: path.join(job.directory, 'rerun-checks.json') };
+}
+
+function previousChecksFailure(finishedAt, rerunCount) {
+  return {
+    status: 'failed', exitCode: 0, failurePhase: 'checks', finishedAt,
+    ...(rerunCount === undefined ? {} : { rerunCount }),
+    summary: '检查 · 对照原要求核对了输出记录\n[WARNING] 检查 · 构建（执行，失败，退出码 3，计划检查存在失败项。）',
+    projectVerification: { source: 'local', status: 'failed', message: '计划检查存在失败项。',
+      checks: [{ index: 1, label: '构建', mode: '执行', status: 'failed', exitCode: 3 }] },
+  };
+}
+
+test('同毫秒完成的旧失败结果不会被旧格式重跑标记误判为已完成', t => {
+  const now = Date.now();
+  const previousResult = previousChecksFailure(now);
+  const { manager, job, markerPath } = rerunJob(t, previousResult,
+    { checks: [], previousResult, requestedAt: now }, undefined);
+  const state = manager.readState(job);
+  assert.equal(state.status, 'starting');
+  assert.equal(state.verifying, true);
+  assert.ok(existsSync(markerPath));
+  assert.equal(readJson(job.result).status, 'failed');
+  assert.equal(manager.jobStatus(job).status, 'starting');
+});
+
+test('重跑结果已写入时直接返回新结果且不被旧结果覆写', t => {
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  assert.equal(processIsRunning(dead), false);
+  const previousResult = previousChecksFailure(Date.now() - 1000, 1);
+  const requestedAt = previousResult.finishedAt + 1;
+  const fresh = { ...previousResult, status: 'done', failurePhase: undefined, rerunCount: 2,
+    finishedAt: requestedAt + 50,
+    projectVerification: { source: 'local', status: 'passed', message: '', checks: [] } };
+  delete fresh.failurePhase;
+  const { manager, job, markerPath } = rerunJob(t, previousResult,
+    { checks: [], previousResult, requestedAt, expectedRerunCount: 2 },
+    { workerPid: dead, updatedAt: requestedAt + 10 }, fresh);
+  const state = manager.readState(job);
+  assert.equal(state.status, 'done');
+  assert.equal(state.rerunCount, 2);
+  assert.equal(existsSync(markerPath), false);
+  assert.deepEqual(readJson(job.result), fresh);
+  const status = manager.jobStatus(job, { includeResult: true });
+  assert.equal(status.status, 'done');
+  assert.equal(status.projectVerification.status, 'passed');
+});
+
+test('旧格式重跑标记在新结果晚于旧完成时间时继续兼容', t => {
+  const previousResult = previousChecksFailure(Date.now() - 1000);
+  const requestedAt = previousResult.finishedAt + 1;
+  const fresh = { ...previousResult, status: 'done', finishedAt: requestedAt + 1 };
+  const { manager, job, markerPath } = rerunJob(t, previousResult,
+    { checks: [], previousResult, requestedAt }, { workerPid: 0, updatedAt: requestedAt }, fresh);
+  const state = manager.readState(job);
+  assert.equal(state.status, 'done');
+  assert.equal(existsSync(markerPath), false);
+  assert.deepEqual(readJson(job.result), fresh);
+});
+
+test('租约期内 progress.json 瞬时缺失或不可读时保持 starting 不回滚旧结果', t => {
+  const previousResult = previousChecksFailure(Date.now() - 1000);
+  const requestedAt = Date.now();
+  const { manager, job, markerPath } = rerunJob(t, previousResult,
+    { checks: [], previousResult, requestedAt, expectedRerunCount: 1 }, undefined);
+  const missing = manager.readState(job);
+  assert.equal(missing.status, 'starting');
+  assert.equal(missing.verifying, true);
+  assert.ok(existsSync(markerPath));
+  assert.equal(readJson(job.result).status, 'failed');
+  writeFileSync(job.progress, '{broken json');
+  const unreadable = manager.readState(job);
+  assert.equal(unreadable.status, 'starting');
+  assert.equal(unreadable.verifying, true);
+  assert.ok(existsSync(markerPath));
+  assert.equal(readJson(job.result).status, 'failed');
+});
+
+test('超过租约或重跑进程异常退出且无新结果时恢复 previousResult', t => {
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  assert.equal(processIsRunning(dead), false);
+  const expired = previousChecksFailure(Date.now() - 60_000);
+  const expiredAt = Date.now() - 40_000;
+  const first = rerunJob(t, expired,
+    { checks: [], previousResult: expired, requestedAt: expiredAt, expectedRerunCount: 1 },
+    { workerPid: dead, updatedAt: expiredAt }, { ...expired, status: 'failed', rerunCount: 0 });
+  const recovered = first.manager.readState(first.job);
+  assert.equal(recovered.status, 'failed');
+  assert.match(recovered.summary, /计划检查存在失败项/);
+  assert.equal(existsSync(first.markerPath), false);
+  assert.deepEqual(readJson(first.job.result), recovered);
+
+  const crashed = previousChecksFailure(Date.now() - 1000);
+  const requestedAt = Date.now();
+  const second = rerunJob(t, crashed,
+    { checks: [], previousResult: crashed, requestedAt, expectedRerunCount: 1 },
+    { workerPid: dead, updatedAt: requestedAt }, { ...crashed, status: 'failed', rerunCount: 0 });
+  const restored = second.manager.readState(second.job);
+  assert.equal(restored.status, 'failed');
+  assert.match(restored.summary, /计划检查存在失败项/);
+  assert.equal(existsSync(second.markerPath), false);
+  assert.deepEqual(readJson(second.job.result), restored);
 });

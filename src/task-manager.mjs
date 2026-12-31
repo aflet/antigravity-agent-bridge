@@ -58,6 +58,19 @@ function sameVerifier(a, b) {
     JSON.stringify(canonicalCheckEnv(a.env)) === JSON.stringify(canonicalCheckEnv(b.env));
 }
 
+function isRerunResultReady(request, existing) {
+  if (!request || !existing || typeof request !== 'object' || typeof existing !== 'object') return false;
+  if (Number.isInteger(request.expectedRerunCount)) {
+    return Number.isInteger(existing.rerunCount) && existing.rerunCount >= request.expectedRerunCount;
+  }
+  if (!Number.isFinite(request.requestedAt) || !Number.isFinite(existing.finishedAt) ||
+      existing.finishedAt < request.requestedAt) return false;
+  if (Number.isFinite(request.previousResult?.finishedAt)) {
+    return existing.finishedAt > request.previousResult.finishedAt;
+  }
+  return true;
+}
+
 function readState(job) {
   const rerunPath = rerunFile(job);
   if (existsSync(rerunPath)) {
@@ -67,8 +80,7 @@ function readState(job) {
     try { if (existsSync(job.progress)) progress = readJson(job.progress); } catch { progress = null; }
     let existing = null;
     try { if (existsSync(job.result)) existing = readJson(job.result); } catch { existing = null; }
-    if (request && existing && Number.isFinite(request.requestedAt) &&
-        Number.isFinite(existing.finishedAt) && existing.finishedAt >= request.requestedAt) {
+    if (isRerunResultReady(request, existing)) {
       try { rmSync(rerunPath, { force: true }); } catch { /* Recovery will retry next time. */ }
       return existing;
     }
@@ -79,12 +91,18 @@ function readState(job) {
       return existsSync(job.stopRequest) ? { ...progress, status: 'stopping' } : progress;
     }
     if (request && Number.isFinite(request.requestedAt) &&
-        progress?.updatedAt >= request.requestedAt && !progress?.workerPid &&
-        Date.now() - request.requestedAt < workerLease) {
-      return { ...progress, status: progress.status === 'queued' ? 'queued' : 'starting',
-        ready: true, verifying: true, activity: progress.activity ?? request.previousResult?.activity };
+        Date.now() - request.requestedAt < workerLease &&
+        (!progress || (!progress.workerPid && progress.updatedAt >= request.requestedAt))) {
+      return { ...progress, status: progress?.status === 'queued' ? 'queued' : 'starting',
+        ready: true, verifying: true, activity: progress?.activity ?? request.previousResult?.activity };
     }
     if (request?.previousResult) {
+      let freshResult = null;
+      try { if (existsSync(job.result)) freshResult = readJson(job.result); } catch { freshResult = null; }
+      if (!existsSync(rerunPath) || isRerunResultReady(request, freshResult)) {
+        try { rmSync(rerunPath, { force: true }); } catch { /* Recovery will retry next time. */ }
+        if (freshResult) return freshResult;
+      }
       const restored = { ...request.previousResult };
       try { cleanupJob(job, restored); } catch { /* Best effort cleanup. */ }
       try { writeJson(job.result, restored); } catch { /* Keep the previous result file. */ }
@@ -457,9 +475,11 @@ export function createTaskManager({ dataRoot, jobsRoot, version, conversations, 
       if (noTestCode && normalized.some((check) => writesTestCode('shell', check, job.scratch))) {
         throw new Error('检查命令包含禁写的测试代码，请改用现有检查入口。');
       }
-      const requestedAt = Date.now();
+      const requestedAt = Math.max(Date.now(),
+        (Number.isFinite(previousResult.finishedAt) ? previousResult.finishedAt : 0) + 1);
+      const expectedRerunCount = (Number.isInteger(previousResult.rerunCount) ? previousResult.rerunCount : 0) + 1;
       rmSync(job.stopRequest, { force: true });
-      writeJson(marker, { checks: normalized, previousResult, requestedAt });
+      writeJson(marker, { checks: normalized, previousResult, requestedAt, expectedRerunCount });
       writeWorkerJson(job.progress, {
         status: 'starting', ready: true, verifying: true, workerPid: 0, updatedAt: requestedAt,
         activity: previousResult.activity,
